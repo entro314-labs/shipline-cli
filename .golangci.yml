@@ -1,0 +1,40 @@
+---
+# golangci-lint configuration, from go-release-kit
+# Source: https://github.com/ccoVeille/golangci-lint-config-examples/
+version: "2"
+
+linters:
+  enable:
+    # Errcheck is a program for checking for unchecked errors in Go code.
+    - errcheck
+
+    # Vet examines Go source code and reports suspicious constructs.
+    - govet
+
+    # Detects when assignments to existing variables are not used.
+    - ineffassign
+
+    # It's a set of rules from staticcheck. See https://staticcheck.io/
+    - staticcheck
+
+    # Checks Go code for unused constants, variables, functions and types.
+    - unused
+
+  settings:
+    errcheck:
+      # A line printed to the terminal that could not be printed has nowhere left to be reported.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
+    staticcheck:
+      # The defaults, less QF1001: "apply De Morgan's law" is a rewrite offer, not a finding.
+      checks:
+        - all
+        - -ST1000
+        - -ST1003
+        - -ST1016
+        - -ST1020
+        - -ST1021
+        - -ST1022
+        - -QF1001

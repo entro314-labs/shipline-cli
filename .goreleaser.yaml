@@ -1,0 +1,180 @@
+# GoReleaser configuration, from go-release-kit, cut down to what the Shipline CLI ships:
+# macOS and Linux archives, checksums, a Homebrew cask, SBOMs, and signatures. The macOS build is
+# signed with a Developer ID and notarized, so Gatekeeper lets it run.
+#
+# Documentation: https://goreleaser.com
+
+version: 2
+
+project_name: shipline
+
+env:
+  - GO111MODULE=on
+
+# go test acts as a release gate
+before:
+  hooks:
+    # No `go mod tidy` here: it runs after goreleaser's dirty-tree check, so a
+    # release could build from a go.mod that differs from the tagged one.
+    - go mod verify
+    - go test ./...
+
+builds:
+  - id: shipline
+    main: ./cmd/shipline
+    binary: shipline
+    env:
+      - CGO_ENABLED=0
+    # No Windows build: the background service is launchd or systemd.
+    goos:
+      - linux
+      - darwin
+    goarch:
+      - amd64
+      - arm64
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+      - -X main.version={{.Version}}
+    mod_timestamp: '{{ .CommitTimestamp }}'
+
+# One macOS binary for both kinds of Mac.
+universal_binaries:
+  - id: shipline-universal
+    # Without `ids`, goreleaser looks for a *build* named after this entry's own id,
+    # finds none, and silently ships two per-arch darwin archives instead.
+    ids:
+      - shipline
+    name_template: shipline
+    replace: true
+
+# Signs the macOS binary with the Developer ID certificate and has Apple notarize it. Off when
+# the certificate is not in the environment, so a snapshot or a fork still builds.
+notarize:
+  macos:
+    - enabled: '{{ isEnvSet "MACOS_SIGN_P12" }}'
+      ids:
+        - shipline-universal
+      sign:
+        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
+        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
+      notarize:
+        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
+        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
+        key: "{{ .Env.MACOS_NOTARY_KEY }}"
+        wait: true
+        timeout: 20m
+
+# install.sh downloads these by name: shipline_<version>_macOS_all.tar.gz and
+# shipline_<version>_linux_<x86_64|arm64>.tar.gz. Change the template and the script together.
+archives:
+  - id: default
+    formats:
+      - tar.gz
+    name_template: >-
+      {{ .ProjectName }}_
+      {{- .Version }}_
+      {{- if eq .Os "darwin" }}macOS
+      {{- else }}{{ .Os }}{{ end }}_
+      {{- if eq .Arch "amd64" }}x86_64
+      {{- else }}{{ .Arch }}{{ end }}
+    files:
+      - LICENSE
+      - COPYING
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+  algorithm: sha256
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+# The notes of a release are the text of its tag (see release.yml), so nothing is generated here.
+changelog:
+  disable: true
+
+release:
+  github:
+    owner: entro314-labs
+    name: shipline-cli
+  draft: false
+  prerelease: auto
+  mode: replace
+  footer: |
+    ---
+
+    ## Install
+
+    ```bash
+    brew install --cask entro314-labs/homebrew-tap/shipline
+    ```
+
+    or
+
+    ```bash
+    curl -fsSL https://raw.githubusercontent.com/entro314-labs/shipline-cli/main/install.sh | sh
+    ```
+
+    or `go install github.com/entro314-labs/shipline-cli/cmd/shipline@{{ .Tag }}`.
+
+    Then `shipline login`. The skills and the session hook for Claude Code are in the [plugin](https://github.com/entro314-labs/shipline-claude-plugin).
+
+# Homebrew cask, skipped without HOMEBREW_TAP_TOKEN
+homebrew_casks:
+  - name: shipline
+    ids:
+      - default
+    repository:
+      owner: entro314-labs
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+    directory: Casks
+    homepage: https://ship.entro314.com
+    description: "The Shipline CLI: syncs your project folders and feeds the session hook"
+    license: LGPL-3.0-only
+    # A prerelease must not become what `brew install` gives everyone: `auto`
+    # skips prereleases.
+    skip_upload: '{{ if or .IsSnapshot (eq .Env.HOMEBREW_TAP_TOKEN "") }}true{{ else }}auto{{ end }}'
+    commit_author:
+      name: goreleaserbot
+      email: bot@goreleaser.com
+    commit_msg_template: "Homebrew Cask update for {{ .ProjectName }} version {{ .Tag }}"
+    binaries:
+      - shipline
+
+sboms:
+  - id: archive
+    artifacts: archive
+    documents:
+      - "${artifact}.spdx.json"
+  - id: source
+    artifacts: source
+    documents:
+      - "${artifact}.spdx.json"
+
+# Keyless: the workflow's `id-token: write` mints the identity, cosign records the
+# signature in Rekor, and no key or password exists to be leaked or lost. A snapshot
+# run has no OIDC identity, so ci.yml passes --skip=sign.
+signs:
+  - id: cosign
+    cmd: cosign
+    artifacts: all
+    # cosign 3 writes a Sigstore bundle (signature + certificate + Rekor entry in one file);
+    # SECURITY.md has the matching verify-blob --bundle command.
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - "--bundle=${signature}"
+      - "${artifact}"
+      - --yes
+
+source:
+  enabled: true
+  name_template: "{{ .ProjectName }}_{{ .Version }}_source"
+  format: tar.gz
+
+metadata:
+  mod_timestamp: '{{ .CommitTimestamp }}'

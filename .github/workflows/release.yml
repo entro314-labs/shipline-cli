@@ -1,0 +1,198 @@
+# Release, from go-release-kit: a version tag builds the archives, signs and notarizes the macOS
+# binary, signs everything with Cosign, publishes the GitHub release and updates the Homebrew
+# cask. Then the release is installed the three ways a stranger would.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Tag to release (e.g., v1.0.0)'
+        required: true
+        type: string
+
+# Read-only by default (the verify job needs that much for `gh release view`);
+# the release job asks for its write scopes itself, so verify holds no write
+# token and no OIDC identity.
+permissions:
+  contents: read
+
+env:
+  GO_VERSION: "1.27.4"
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    # GitHub's default is six hours. This is a cap, not an estimate: notarization
+    # waits on Apple for up to twenty minutes.
+    timeout-minutes: 60
+    permissions:
+      contents: write  # create the GitHub release and upload its assets
+      id-token: write  # keyless cosign signing
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          # A manual dispatch names the tag; on a tag push this is the tag itself.
+          # Without it a dispatch built the branch HEAD, and goreleaser refused the
+          # untagged commit.
+          ref: ${{ inputs.tag || github.ref }}
+          # Nothing here pushes to this repository: goreleaser publishes through the
+          # API with GITHUB_TOKEN and the tap token. A persisted credential would
+          # only sit in .git/config for dist/ to leak.
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # No cache on a release: it would restore module and build caches written
+          # by other runs (any branch that ran CI), so a poisoned cache entry would
+          # end up compiled into signed release binaries.
+          cache: false
+
+      # goreleaser's before hooks run `go mod verify` and `go test ./...`, so neither
+      # is repeated here. The download stays: `go mod verify` only checks what is
+      # already in the module cache, and this job starts with an empty one.
+      - name: Download modules
+        run: go mod download
+
+      - name: Install Syft
+        uses: anchore/sbom-action/download-syft@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          # The action's default (1.51.1) predates the fix for GHSA-mw2c-m758-9v5q.
+          syft-version: v1.52.0
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+        with:
+          # The installer's default (v3.0.6) predates the fix for GHSA-fx35-mq7g-6g98.
+          cosign-release: v3.1.3
+
+      # The notes of a release are the text of its annotated tag: the one thing written
+      # where the release is cut that reaches this fresh checkout. A signed tag appends
+      # its signature block, so that is stripped first.
+      - name: Read the release notes off the tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          git tag -l --format='%(contents)' "$TAG" \
+            | sed '/^-----BEGIN [A-Z ]*SIGNATURE-----$/,$d' > "$RUNNER_TEMP/notes.md"
+          test -s "$RUNNER_TEMP/notes.md" || { echo "::error::tag $TAG carries no notes: create it with git tag -a"; exit 1; }
+
+      # goreleaser leaves the macOS binary unsigned when the certificate is not in its
+      # environment, which is right for a snapshot and wrong for a release.
+      - name: Require the signing secrets
+        env:
+          P12: ${{ secrets.APPLE_CERTIFICATE }}
+          P12_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          KEY: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          KEY_ID: ${{ secrets.APPLE_API_KEY }}
+          ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          TAP: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+        run: |
+          missing=""
+          [ -n "$P12" ] || missing="$missing APPLE_CERTIFICATE"
+          [ -n "$P12_PASSWORD" ] || missing="$missing APPLE_CERTIFICATE_PASSWORD"
+          [ -n "$KEY" ] || missing="$missing APPLE_API_KEY_BASE64"
+          [ -n "$KEY_ID" ] || missing="$missing APPLE_API_KEY"
+          [ -n "$ISSUER" ] || missing="$missing APPLE_API_ISSUER"
+          [ -n "$TAP" ] || missing="$missing HOMEBREW_TAP_TOKEN"
+          [ -z "$missing" ] || { echo "::error::a release is signed, notarized and put in the tap; these secrets are not set:$missing"; exit 1; }
+
+      - name: Run GoReleaser
+        uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release --clean --release-notes=${{ runner.temp }}/notes.md
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
+          # The Developer ID certificate (.p12, base64) and the App Store Connect key
+          # (.p8, base64) that sign and notarize the macOS binary. The secrets carry the
+          # names the organization's other release pipelines use.
+          MACOS_SIGN_P12: ${{ secrets.APPLE_CERTIFICATE }}
+          MACOS_SIGN_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          MACOS_NOTARY_KEY: ${{ secrets.APPLE_API_KEY_BASE64 }}
+          MACOS_NOTARY_KEY_ID: ${{ secrets.APPLE_API_KEY }}
+          MACOS_NOTARY_ISSUER_ID: ${{ secrets.APPLE_API_ISSUER }}
+
+  verify:
+    name: Verify (${{ matrix.os }})
+    needs: release
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+
+    steps:
+      - name: Wait for release propagation
+        run: sleep 30
+
+      - name: Verify GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release view "$TAG" --repo "$REPO"
+
+      # The script as a stranger gets it: from this tag, with nothing but curl and tar.
+      - name: Install with the script
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/$REPO/$TAG/install.sh" | SHIPLINE_VERSION="$TAG" sh -s -- "$RUNNER_TEMP/bin"
+          test "$("$RUNNER_TEMP/bin/shipline" version)" = "${TAG#v}"
+
+      # An ad hoc signature passes `codesign --verify` too, so the signer is read and
+      # compared: a Developer ID of this team, and Gatekeeper's own verdict on top.
+      - name: Check the macOS signature
+        if: runner.os == 'macOS'
+        env:
+          TEAM: P5297662YM
+        run: |
+          bin="$RUNNER_TEMP/bin/shipline"
+          codesign --verify --strict --verbose=2 "$bin"
+          codesign --display --verbose=2 "$bin" 2>&1 | tee "$RUNNER_TEMP/signature.txt"
+          grep -q '^Authority=Developer ID Application: ' "$RUNNER_TEMP/signature.txt" \
+            || { echo "::error::the macOS binary is not signed with a Developer ID"; exit 1; }
+          grep -q "^TeamIdentifier=$TEAM\$" "$RUNNER_TEMP/signature.txt" \
+            || { echo "::error::the macOS binary is signed by another team than $TEAM"; exit 1; }
+          spctl --assess --type execute --verbose=4 "$bin"
+
+      # What `brew install` gives a stranger, quarantine mark and all. A prerelease is
+      # not put in the tap, so there is nothing to install for one.
+      - name: Install with Homebrew
+        if: runner.os == 'macOS' && !contains(inputs.tag || github.ref_name, '-')
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          brew install --cask entro314-labs/homebrew-tap/shipline
+          test "$("$(brew --prefix)/bin/shipline" version)" = "${TAG#v}"
+
+      - name: Set up Go
+        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          # This job checks what users get from `go install`; a build cache from
+          # other runs would test that instead.
+          cache: false
+
+      - name: Install with Go
+        env:
+          REPO: ${{ github.repository }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          go install "github.com/${REPO}/cmd/shipline@${TAG}"
+          test "$("$(go env GOPATH)/bin/shipline" version)" = "${TAG#v}"

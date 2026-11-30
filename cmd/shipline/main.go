@@ -770,6 +770,28 @@ func showReminder(cfg config.Config, st *state.State) error {
 	return errors.Join(failures...)
 }
 
+// serviceBinary is the path the background service runs. When the shipline on the PATH is this
+// program, it is that path: a package manager keeps it across upgrades, while the file behind it
+// moves (Homebrew links bin/shipline into a folder named after the version, and removes the
+// folder at the next upgrade). Otherwise it is this program's own file.
+func serviceBinary(executable string, look func(string) (string, error)) string {
+	own := executable
+	if resolved, err := filepath.EvalSymlinks(executable); err == nil {
+		own = resolved
+	}
+	onPath, err := look("shipline")
+	if err != nil {
+		return own
+	}
+	if target, err := filepath.EvalSymlinks(onPath); err != nil || target != own {
+		return own
+	}
+	if abs, err := filepath.Abs(onPath); err == nil {
+		return abs
+	}
+	return own
+}
+
 func cmdService(args []string, stdout io.Writer) error {
 	if len(args) != 1 {
 		return errors.New("usage: shipline service install|uninstall")
@@ -780,14 +802,11 @@ func cmdService(args []string, stdout io.Writer) error {
 		if err != nil {
 			return err
 		}
-		binary, err := os.Executable()
+		executable, err := os.Executable()
 		if err != nil {
 			return fmt.Errorf("find this program: %w", err)
 		}
-		if resolved, err := filepath.EvalSymlinks(binary); err == nil {
-			binary = resolved
-		}
-		written, err := service.Install(binary, cfg.RemindAt, cfg.Extract)
+		written, err := service.Install(serviceBinary(executable, exec.LookPath), cfg.RemindAt, cfg.Extract)
 		for _, path := range written {
 			fmt.Fprintln(stdout, "installed", path)
 		}

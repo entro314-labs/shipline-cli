@@ -118,7 +118,9 @@ jobs:
           HOMEBREW_TAP_TOKEN: ${{ secrets.HOMEBREW_TAP_TOKEN }}
           # The Developer ID certificate (.p12, base64) and the App Store Connect key
           # (.p8, base64) that sign and notarize the macOS binary. The secrets carry the
-          # names the organization's other release pipelines use.
+          # names the organization's other release pipelines use. The .p12 here holds the
+          # certificate and its key and no other certificate: with the intermediate in it,
+          # the signature names the wrong one in its requirement and fails its own check.
           MACOS_SIGN_P12: ${{ secrets.APPLE_CERTIFICATE }}
           MACOS_SIGN_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           MACOS_NOTARY_KEY: ${{ secrets.APPLE_API_KEY_BASE64 }}
@@ -156,7 +158,8 @@ jobs:
           test "$("$RUNNER_TEMP/bin/shipline" version)" = "${TAG#v}"
 
       # An ad hoc signature passes `codesign --verify` too, so the signer is read and
-      # compared: a Developer ID of this team, and Gatekeeper's own verdict on top.
+      # compared: a Developer ID of this team. Then Gatekeeper is asked where the binary
+      # comes from; "execute" is not asked, because it refuses anything that is not an app.
       - name: Check the macOS signature
         if: runner.os == 'macOS'
         env:
@@ -169,7 +172,9 @@ jobs:
             || { echo "::error::the macOS binary is not signed with a Developer ID"; exit 1; }
           grep -q "^TeamIdentifier=$TEAM\$" "$RUNNER_TEMP/signature.txt" \
             || { echo "::error::the macOS binary is signed by another team than $TEAM"; exit 1; }
-          spctl --assess --type execute --verbose=4 "$bin"
+          spctl --assess --type install --context context:primary-signature -vv "$bin" 2>&1 | tee "$RUNNER_TEMP/gatekeeper.txt"
+          grep -q '^source=Notarized Developer ID$' "$RUNNER_TEMP/gatekeeper.txt" \
+            || { echo "::error::Apple has not notarized the macOS binary"; exit 1; }
 
       # What `brew install` gives a stranger, quarantine mark and all. A prerelease is
       # not put in the tap, so there is nothing to install for one.

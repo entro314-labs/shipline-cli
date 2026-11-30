@@ -194,10 +194,17 @@ jobs:
           # other runs would test that instead.
           cache: false
 
+      # Straight from this repository, not through proxy.golang.org: the proxy remembers
+      # for up to half an hour that a version did not exist when it last looked, and it had
+      # last looked minutes before v0.4.0-rc.2 was tagged. That is the proxy's delay, not a
+      # fault of the release, and what is checked here is that the tag builds and knows
+      # its version.
       - name: Install with Go
         env:
           REPO: ${{ github.repository }}
           TAG: ${{ inputs.tag || github.ref_name }}
+          GOPROXY: direct
+          GONOSUMDB: github.com/${{ github.repository }}
         run: |
           go install "github.com/${REPO}/cmd/shipline@${TAG}"
           test "$("$(go env GOPATH)/bin/shipline" version)" = "${TAG#v}"

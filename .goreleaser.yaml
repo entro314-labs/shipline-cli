@@ -91,9 +91,11 @@ checksum:
 snapshot:
   version_template: "{{ incpatch .Version }}-next"
 
-# The notes of a release are the text of its tag (see release.yml), so nothing is generated here.
+# The notes of a release are the text of its tag, handed over with --release-notes (see
+# release.yml), and nothing is generated then. The pipe stays on: switched off, it drops the
+# notes it was handed as well, which left the first release candidate with an empty body.
 changelog:
-  disable: true
+  use: git
 
 release:
   github:

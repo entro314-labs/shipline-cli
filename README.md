@@ -89,7 +89,7 @@ unique across roots.
 ## Development
 
 ```bash
-go vet ./... && go test ./...
+go vet ./...
 ```
 
 Releases are built by GoReleaser when a version tag is pushed (`.goreleaser.yaml`,

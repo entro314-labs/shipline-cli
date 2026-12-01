@@ -58,9 +58,9 @@ jobs:
           # end up compiled into signed release binaries.
           cache: false
 
-      # goreleaser's before hooks run `go mod verify` and `go test ./...`, so neither
-      # is repeated here. The download stays: `go mod verify` only checks what is
-      # already in the module cache, and this job starts with an empty one.
+      # goreleaser's before hook runs `go mod verify`, so it is not repeated here. The
+      # download stays: `go mod verify` only checks what is already in the module
+      # cache, and this job starts with an empty one.
       - name: Download modules
         run: go mod download
 

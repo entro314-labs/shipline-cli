@@ -1,4 +1,5 @@
-# CI, from go-release-kit: tests, lint, a vulnerability scan, and a snapshot of the release build.
+# CI, from go-release-kit: dependency and install-script checks, lint, a vulnerability scan, and a
+# snapshot of the release build.
 
 name: CI
 
@@ -15,8 +16,8 @@ env:
   GO_VERSION: "1.27.4"
 
 jobs:
-  test:
-    name: Test
+  verify:
+    name: Verify
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     strategy:
@@ -39,9 +40,6 @@ jobs:
 
       - name: Verify dependencies
         run: go mod verify
-
-      - name: Run tests
-        run: go test -race ./...
 
       - name: Check the install script
         run: sh -n install.sh

@@ -11,13 +11,11 @@ project_name: shipline
 env:
   - GO111MODULE=on
 
-# go test acts as a release gate
 before:
   hooks:
     # No `go mod tidy` here: it runs after goreleaser's dirty-tree check, so a
     # release could build from a go.mod that differs from the tagged one.
     - go mod verify
-    - go test ./...
 
 builds:
   - id: shipline

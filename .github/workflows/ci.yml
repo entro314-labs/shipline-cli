@@ -1,5 +1,4 @@
-# CI, from go-release-kit: dependency and install-script checks, lint, a vulnerability scan, and a
-# snapshot of the release build.
+# CI, from go-release-kit: lint, a vulnerability scan, and a snapshot of the release build.
 
 name: CI
 
@@ -13,37 +12,9 @@ permissions:
   contents: read
 
 env:
-  GO_VERSION: "1.27.4"
+  GO_VERSION: '1.27.4'
 
 jobs:
-  verify:
-    name: Verify
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
-    strategy:
-      fail-fast: false
-      matrix:
-        # The two systems the CLI is built for.
-        os: [ubuntu-latest, macos-latest]
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-
-      - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-
-      - name: Verify dependencies
-        run: go mod verify
-
-      - name: Check the install script
-        run: sh -n install.sh
-
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -66,6 +37,12 @@ jobs:
         with:
           version: v2.15.0
           args: --timeout=5m
+
+      - name: Verify dependencies
+        run: go mod verify
+
+      - name: Check the install script
+        run: sh -n install.sh
 
   security:
     name: Security
@@ -120,17 +97,17 @@ jobs:
         uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: '~> v2'
           args: check
 
       - name: Test snapshot build
         uses: goreleaser/goreleaser-action@f06c13b6b1a9625abc9e6e439d9c05a8f2190e94 # v7.2.3
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: '~> v2'
           # A snapshot has no OIDC identity for keyless cosign to sign with, and no
           # certificate in its environment, so the macOS binary is not signed here.
           args: release --snapshot --clean --skip=publish,sign
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          HOMEBREW_TAP_TOKEN: ""
+          HOMEBREW_TAP_TOKEN: ''

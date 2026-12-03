@@ -55,12 +55,12 @@ notarize:
       ids:
         - shipline-universal
       sign:
-        certificate: "{{ .Env.MACOS_SIGN_P12 }}"
-        password: "{{ .Env.MACOS_SIGN_PASSWORD }}"
+        certificate: '{{ .Env.MACOS_SIGN_P12 }}'
+        password: '{{ .Env.MACOS_SIGN_PASSWORD }}'
       notarize:
-        issuer_id: "{{ .Env.MACOS_NOTARY_ISSUER_ID }}"
-        key_id: "{{ .Env.MACOS_NOTARY_KEY_ID }}"
-        key: "{{ .Env.MACOS_NOTARY_KEY }}"
+        issuer_id: '{{ .Env.MACOS_NOTARY_ISSUER_ID }}'
+        key_id: '{{ .Env.MACOS_NOTARY_KEY_ID }}'
+        key: '{{ .Env.MACOS_NOTARY_KEY }}'
         wait: true
         timeout: 20m
 
@@ -87,7 +87,7 @@ checksum:
   algorithm: sha256
 
 snapshot:
-  version_template: "{{ incpatch .Version }}-next"
+  version_template: '{{ incpatch .Version }}-next'
 
 # The notes of a release are the text of its tag, handed over with --release-notes (see
 # release.yml), and nothing is generated then. The pipe stays on: switched off, it drops the
@@ -130,10 +130,10 @@ homebrew_casks:
       owner: entro314-labs
       name: homebrew-tap
       branch: main
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
+      token: '{{ .Env.HOMEBREW_TAP_TOKEN }}'
     directory: Casks
     homepage: https://ship.entro314.com
-    description: "The Shipline CLI: syncs your project folders and feeds the session hook"
+    description: 'The Shipline CLI: syncs your project folders and feeds the session hook'
     license: LGPL-3.0-only
     # A prerelease must not become what `brew install` gives everyone: `auto`
     # skips prereleases.
@@ -141,7 +141,7 @@ homebrew_casks:
     commit_author:
       name: goreleaserbot
       email: bot@goreleaser.com
-    commit_msg_template: "Homebrew Cask update for {{ .ProjectName }} version {{ .Tag }}"
+    commit_msg_template: 'Homebrew Cask update for {{ .ProjectName }} version {{ .Tag }}'
     binaries:
       - shipline
 
@@ -149,11 +149,11 @@ sboms:
   - id: archive
     artifacts: archive
     documents:
-      - "${artifact}.spdx.json"
+      - '${artifact}.spdx.json'
   - id: source
     artifacts: source
     documents:
-      - "${artifact}.spdx.json"
+      - '${artifact}.spdx.json'
 
 # Keyless: the workflow's `id-token: write` mints the identity, cosign records the
 # signature in Rekor, and no key or password exists to be leaked or lost. A snapshot
@@ -164,16 +164,16 @@ signs:
     artifacts: all
     # cosign 3 writes a Sigstore bundle (signature + certificate + Rekor entry in one file);
     # SECURITY.md has the matching verify-blob --bundle command.
-    signature: "${artifact}.sigstore.json"
+    signature: '${artifact}.sigstore.json'
     args:
       - sign-blob
-      - "--bundle=${signature}"
-      - "${artifact}"
+      - '--bundle=${signature}'
+      - '${artifact}'
       - --yes
 
 source:
   enabled: true
-  name_template: "{{ .ProjectName }}_{{ .Version }}_source"
+  name_template: '{{ .ProjectName }}_{{ .Version }}_source'
   format: tar.gz
 
 metadata:

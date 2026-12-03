@@ -282,29 +282,25 @@ func (s *State) note(folder string) string {
 	return strings.Join(lines, "\n")
 }
 
-// Reminder is the daily reminder as a headline and a detail: the project in a slot and its next
-// step, nothing else. No streaks and no count of missed days, so a skipped week costs nothing.
-// A project the owner set aside is left out, and ok is false when that leaves nothing to say.
-func (s *State) Reminder(now time.Time) (headline, detail string, ok bool) {
+// Reminder is the daily reminder in one line, as the notification shows it: the first project in
+// a slot and its next step, nothing else. No streaks and no count of missed days, so a skipped
+// week costs nothing. A project the owner set aside is left out, and ok is false when that leaves
+// nothing to say.
+func (s *State) Reminder(now time.Time) (headline string, ok bool) {
 	if len(s.Ships) == 0 {
-		return "No project holds a slot.", "Open Shipline and start finishing one.", true
+		return "No project holds a slot.", true
 	}
 	today := now.Local().Format("2006-01-02")
-	var lines []string
 	for _, ship := range s.Ships {
 		if ship.SnoozedUntil != nil && *ship.SnoozedUntil > today {
 			continue
 		}
 		if step := ship.NextStep(); step != "" {
-			lines = append(lines, fmt.Sprintf("%s: %s", ship.Title, step))
-		} else {
-			lines = append(lines, fmt.Sprintf("%s: no next step yet", ship.Title))
+			return fmt.Sprintf("%s: %s", ship.Title, step), true
 		}
+		return fmt.Sprintf("%s: no next step yet", ship.Title), true
 	}
-	if len(lines) == 0 {
-		return "", "", false
-	}
-	return lines[0], strings.Join(lines[1:], "\n"), true
+	return "", false
 }
 
 // remindUntil is the moment the reminder is quiet until, when one is set and readable.

@@ -29,8 +29,6 @@ type Config struct {
 	Roots []string `json:"roots"`
 	// RemindAt is the local time of the daily reminder, "HH:MM". Empty means no reminder.
 	RemindAt string `json:"remindAt"`
-	// Email receives the reminder too, through Mail.app on macOS. Empty means notification only.
-	Email string `json:"email,omitempty"`
 	// GitHub adds visibility, licence, releases and workflow results through the gh CLI.
 	GitHub bool `json:"github"`
 	// Machine is a random id for this computer, made up on its first sync. Shipline keeps it with

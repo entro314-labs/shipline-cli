@@ -81,7 +81,6 @@ Usage:
                                              the skills (see the README)
   shipline service install|uninstall         run sync every half hour and the reminder daily
   shipline config remind-at HH:MM|off        when the daily reminder fires
-  shipline config email ADDRESS|off          also send the reminder by mail (macOS Mail)
   shipline config extract on|off             run extract on Mondays and Thursdays at 10:30
   shipline config extract-with claude|codex|auto
                                              the agent that reads for extract
@@ -401,7 +400,7 @@ func remindAgain(cfg config.Config, st *state.State) error {
 	if err := os.WriteFile(marker, []byte(key+"\n"), 0o600); err != nil {
 		return fmt.Errorf("write %s: %w", marker, err)
 	}
-	return showReminder(cfg, st)
+	return showReminder(st)
 }
 
 // cmdSnooze keeps the daily reminder quiet for a while, or stops the session note of a folder
@@ -508,9 +507,6 @@ func cmdStatus(ctx context.Context, stdout io.Writer) error {
 	reminder := "off"
 	if cfg.RemindAt != "" {
 		reminder = cfg.RemindAt
-		if cfg.Email != "" {
-			reminder += ", also by mail"
-		}
 	}
 	fmt.Fprintf(stdout, "Reminder:  %s\n", reminder)
 	cacheDir, err := config.CacheDir()
@@ -738,36 +734,21 @@ func cmdRemind(ctx context.Context) error {
 	if st.RemindQuiet(time.Now()) {
 		return nil
 	}
-	return showReminder(cfg, st)
+	return showReminder(st)
 }
 
-// showReminder shows the reminder as a notification, and by mail when that is set up. A
-// project the owner set aside is left out; when that leaves nothing, it says nothing.
-func showReminder(cfg config.Config, st *state.State) error {
-	headline, detail, ok := st.Reminder(time.Now())
+// showReminder shows the reminder as a notification. A project the owner set aside is left out;
+// when that leaves nothing, it says nothing. Mail is not sent from here: an account that wants the
+// reminder by mail switches it on under Account, and the site sends it.
+func showReminder(st *state.State) error {
+	headline, ok := st.Reminder(time.Now())
 	if !ok {
 		return nil
 	}
-	var failures []error
 	if err := notify("Shipline", headline); err != nil {
-		failures = append(failures, fmt.Errorf("notification: %w", err))
+		return fmt.Errorf("notification: %w", err)
 	}
-	if cfg.Email != "" {
-		if runtime.GOOS != "darwin" {
-			failures = append(failures, errors.New("mail: only supported through Mail.app on macOS"))
-		} else if err := osascript([]string{
-			"-e", "on run argv",
-			"-e", `tell application "Mail"`,
-			"-e", "set theMessage to make new outgoing message with properties {subject:(item 1 of argv), content:(item 2 of argv), visible:false}",
-			"-e", "tell theMessage to make new to recipient at end of to recipients with properties {address:(item 3 of argv)}",
-			"-e", "send theMessage",
-			"-e", "end tell",
-			"-e", "end run",
-		}, "Shipline: "+headline, headline+"\n"+detail+"\n\n"+cfg.URL+"\n", cfg.Email); err != nil {
-			failures = append(failures, fmt.Errorf("mail: %w", err))
-		}
-	}
-	return errors.Join(failures...)
+	return nil
 }
 
 // serviceBinary is the path the background service runs. When the shipline on the PATH is this
@@ -936,7 +917,7 @@ func cmdSetup(args []string, stdout io.Writer) error {
 
 func cmdConfig(args []string, stdout io.Writer) error {
 	if len(args) != 2 {
-		return errors.New("usage: shipline config remind-at HH:MM|off | email ADDRESS|off | extract on|off | extract-with claude|codex|auto")
+		return errors.New("usage: shipline config remind-at HH:MM|off | extract on|off | extract-with claude|codex|auto")
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -954,8 +935,6 @@ func cmdConfig(args []string, stdout io.Writer) error {
 			}
 		}
 		cfg.RemindAt = value
-	case "email":
-		cfg.Email = value
 	case "extract":
 		if args[1] != "on" && args[1] != "off" {
 			return errors.New("usage: shipline config extract on|off")
@@ -971,7 +950,7 @@ func cmdConfig(args []string, stdout io.Writer) error {
 			return errors.New("usage: shipline config extract-with claude|codex|auto")
 		}
 	default:
-		return fmt.Errorf("unknown setting %q: use remind-at, email, extract or extract-with", args[0])
+		return fmt.Errorf("unknown setting %q: use remind-at, extract or extract-with", args[0])
 	}
 	if err := config.Save(cfg); err != nil {
 		return err

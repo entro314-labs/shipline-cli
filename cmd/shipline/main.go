@@ -64,6 +64,8 @@ Usage:
   shipline hook session-start                the session hook of Claude Code and Codex: print the
                                              session note
   shipline where [PATH]                      which project a folder belongs to, as JSON
+  shipline plan [SLUG]                       the plan brief of this folder's project (or SLUG),
+                                             to paste into an agent: e.g. shipline plan | pbcopy
   shipline mcp-headers                       the sign-in header for Shipline's MCP server, as JSON
                                              (Claude Code calls this; see the plugin's .mcp.json)
   shipline drift [--days N]                  one sentence on where the commits went
@@ -120,6 +122,8 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	case "where":
 		err = cmdWhere(args[1:], stdout)
+	case "plan":
+		err = cmdPlan(ctx, args[1:], stdout)
 	case "mcp-headers":
 		err = cmdMcpHeaders(stdout)
 	case "drift":
@@ -1364,6 +1368,60 @@ func cmdMcpHeaders(stdout io.Writer) error {
 
 // cmdWhere prints which project a folder belongs to, from the cached state, for skills that
 // act on "the project of this folder".
+// cmdPlan prints the plan brief of a project in a slot as plain text, ready to paste into an
+// agent: the project named, or the one the current folder belongs to.
+func cmdPlan(ctx context.Context, args []string, stdout io.Writer) error {
+	if len(args) > 1 {
+		return errors.New("usage: shipline plan [SLUG]")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	slug := ""
+	if len(args) == 1 {
+		slug = args[0]
+	} else {
+		path, err := absolute(".")
+		if err != nil {
+			return err
+		}
+		cacheDir, err := config.CacheDir()
+		if err != nil {
+			return err
+		}
+		st, err := state.Load(cacheDir)
+		if err != nil {
+			return err
+		}
+		if st == nil {
+			return errors.New("nothing has been synced yet: run `shipline sync`, or name the project: shipline plan SLUG")
+		}
+		folder, ok := state.FolderUnder(path, cfg.Roots)
+		if !ok {
+			return fmt.Errorf("%s is not inside a project folder: name the project, shipline plan SLUG", path)
+		}
+		project := st.ProjectFor(folder)
+		if project == nil {
+			return fmt.Errorf("%s belongs to no project: name the project, shipline plan SLUG", folder)
+		}
+		slug = project.Slug
+	}
+	c, err := client(cfg)
+	if err != nil {
+		return err
+	}
+	var brief struct {
+		Text string `json:"text"`
+	}
+	input := map[string]string{"slug": slug, "day": time.Now().Format(time.DateOnly)}
+	if err := c.Op(ctx, "plan.get", input, &brief); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintln(stdout, brief.Text)
+	return err
+}
+
 func cmdWhere(args []string, stdout io.Writer) error {
 	dir := "."
 	if len(args) == 1 {

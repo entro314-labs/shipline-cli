@@ -26,10 +26,11 @@ type Project struct {
 
 // Item is one entry in a lane.
 type Item struct {
-	ID        string `json:"id"`
-	Lane      string `json:"lane"`
-	Text      string `json:"text"`
-	LowEnergy bool   `json:"lowEnergy"`
+	ID           string  `json:"id"`
+	Lane         string  `json:"lane"`
+	Text         string  `json:"text"`
+	SnoozedUntil *string `json:"snoozedUntil"`
+	LowEnergy    bool    `json:"lowEnergy"`
 }
 
 // Ship is the working state of a project that holds a slot.
@@ -117,10 +118,10 @@ func (s *State) shipFor(slug string) *Ship {
 	return nil
 }
 
-func (sh *Ship) lane(name string) []Item {
+func (sh *Ship) lane(name, today string) []Item {
 	var items []Item
 	for _, item := range sh.Items {
-		if item.Lane == name {
+		if item.Lane == name && (item.SnoozedUntil == nil || *item.SnoozedUntil <= today) {
 			items = append(items, item)
 		}
 	}
@@ -128,8 +129,8 @@ func (sh *Ship) lane(name string) []Item {
 }
 
 // NextStep is the first of a ship's next steps, or "" when it has none.
-func (sh *Ship) NextStep() string {
-	if next := sh.lane("next"); len(next) > 0 {
+func (sh *Ship) NextStep(today string) string {
+	if next := sh.lane("next", today); len(next) > 0 {
 		return next[0].Text
 	}
 	return ""
@@ -158,14 +159,16 @@ const activeRules = `How to use this when a person is present in the session (in
 - At the end of the session, offer /handoff.`
 
 // Render writes a ship's working state as Markdown, in the shape of a SHIP.md.
-func (sh *Ship) Render() string {
+func (sh *Ship) Render() string { return sh.render(time.Now().Local().Format(time.DateOnly)) }
+
+func (sh *Ship) render(today string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "# %s\n\n## Ship line\n\n%s\n", sh.Title, orNone(sh.ShipLine, "None: the sandbox slot has no ship line."))
 	if sh.AfterLine != nil && *sh.AfterLine != "" {
 		fmt.Fprintf(&b, "\nAfter the line: %s\n", *sh.AfterLine)
 	}
 	b.WriteString("\n## Blockers\n\n")
-	blockers, done := sh.lane("blocker"), sh.lane("done")
+	blockers, done := sh.lane("blocker", today), sh.lane("done", today)
 	if len(blockers)+len(done) == 0 {
 		b.WriteString("None listed.\n")
 	}
@@ -184,7 +187,7 @@ func (sh *Ship) Render() string {
 		}
 	}
 	b.WriteString("\n## Next step\n\n")
-	next := sh.lane("next")
+	next := sh.lane("next", today)
 	if len(next) == 0 {
 		b.WriteString("None yet.\n")
 	}
@@ -195,7 +198,7 @@ func (sh *Ship) Render() string {
 		}
 		fmt.Fprintf(&b, "%d. %s%s\n", i+1, item.Text, suffix)
 	}
-	if parking := sh.lane("parking"); len(parking) > 0 {
+	if parking := sh.lane("parking", today); len(parking) > 0 {
 		b.WriteString("\n## Parking lot\n\n")
 		for _, item := range parking {
 			fmt.Fprintf(&b, "- %s\n", item.Text)
@@ -204,7 +207,7 @@ func (sh *Ship) Render() string {
 	if sh.LastHandoff != nil && strings.TrimSpace(*sh.LastHandoff) != "" {
 		fmt.Fprintf(&b, "\n## Last handoff\n\n%s\n", strings.TrimSpace(*sh.LastHandoff))
 	}
-	if inbox := sh.lane("inbox"); len(inbox) > 0 {
+	if inbox := sh.lane("inbox", today); len(inbox) > 0 {
 		fmt.Fprintf(&b, "\n## Inbox\n\n%d found by the agent and not yet accepted.\n", len(inbox))
 	}
 	return strings.TrimRight(b.String(), "\n")
@@ -228,7 +231,7 @@ func (s *State) Note(dir string, roots []string, now time.Time) string {
 	if !ok {
 		return ""
 	}
-	note := s.note(folder)
+	note := s.note(folder, now.Local().Format(time.DateOnly))
 	if s.LastCheckIn == nil || s.LastCheckIn.Day != now.Local().Format("2006-01-02") {
 		note += "\nNo check-in is recorded for today. If a person is present, offer /ship-today once; it takes two minutes."
 	}
@@ -250,7 +253,7 @@ func (s *State) staleLine(now time.Time) string {
 	return fmt.Sprintf("This was last synced on %s and may be out of date. Run `shipline sync`.", synced.Local().Format("2 January 2006"))
 }
 
-func (s *State) note(folder string) string {
+func (s *State) note(folder, today string) string {
 	project := s.ProjectFor(folder)
 	if project != nil && project.Status == "active" {
 		ship := s.shipFor(project.Slug)
@@ -258,7 +261,7 @@ func (s *State) note(folder string) string {
 			return fmt.Sprintf("Shipping: %s holds a slot, but its working state has not been synced. Run `shipline sync`.", project.Title)
 		}
 		return fmt.Sprintf("Shipping: this folder belongs to %s, which holds the %s slot. Its working state, from Shipline, is shown below.\n\n%s\n\n%s",
-			ship.Title, ship.Slot, activeRules, ship.Render())
+			ship.Title, ship.Slot, activeRules, ship.render(today))
 	}
 
 	var lines []string
@@ -271,7 +274,7 @@ func (s *State) note(folder string) string {
 		lines = append(lines, "No project holds a slot.")
 	}
 	for _, ship := range s.Ships {
-		if step := ship.NextStep(); step != "" {
+		if step := ship.NextStep(today); step != "" {
 			lines = append(lines, fmt.Sprintf("The %s slot is held by %s. Next step there: %s", ship.Slot, ship.Title, step))
 		} else {
 			lines = append(lines, fmt.Sprintf("The %s slot is held by %s.", ship.Slot, ship.Title))
@@ -295,7 +298,7 @@ func (s *State) Reminder(now time.Time) (headline string, ok bool) {
 		if ship.SnoozedUntil != nil && *ship.SnoozedUntil > today {
 			continue
 		}
-		if step := ship.NextStep(); step != "" {
+		if step := ship.NextStep(today); step != "" {
 			return fmt.Sprintf("%s: %s", ship.Title, step), true
 		}
 		return fmt.Sprintf("%s: no next step yet", ship.Title), true

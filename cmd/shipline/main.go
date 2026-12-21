@@ -64,6 +64,10 @@ Usage:
   shipline hook session-start                the session hook of Claude Code and Codex: print the
                                              session note
   shipline where [PATH]                      which project a folder belongs to, as JSON
+  shipline add TEXT                          put the text, word for word, on the backlog of the
+                                             project the folder you are in belongs to
+  shipline project [TITLE]                   add the folder you are in as a project: in the
+                                             queue, not yet pulsed
   shipline plan [SLUG]                       the plan brief of this folder's project (or SLUG),
                                              to paste into an agent: e.g. shipline plan | pbcopy
   shipline mcp-headers                       the sign-in header for Shipline's MCP server, as JSON
@@ -122,6 +126,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	case "where":
 		err = cmdWhere(args[1:], stdout)
+	case "add":
+		err = cmdAdd(ctx, args[1:], stdout)
+	case "project":
+		err = cmdProject(ctx, args[1:], stdout)
 	case "plan":
 		err = cmdPlan(ctx, args[1:], stdout)
 	case "mcp-headers":
@@ -984,7 +992,7 @@ func changedSince(ctx context.Context, job extract.Job, last extract.LogEntry) b
 }
 
 // cmdExtract looks through the projects on this machine for open work. An agent does the
-// reading here, Claude Code or Codex, following the ship-extract skill; only the items it finds
+// reading here, Claude Code or Codex, following the shipline-extract skill; only the items it finds
 // go to Shipline.
 func cmdExtract(ctx context.Context, args []string, stdout io.Writer) error {
 	flags := flag.NewFlagSet("extract", flag.ContinueOnError)
@@ -1429,34 +1437,115 @@ func cmdWhere(args []string, stdout io.Writer) error {
 	} else if len(args) > 1 {
 		return errors.New("usage: shipline where [PATH]")
 	}
-	path, err := absolute(dir)
-	if err != nil {
-		return err
-	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
-	}
-	cacheDir, err := config.CacheDir()
-	if err != nil {
-		return err
-	}
-	st, err := state.Load(cacheDir)
-	if err != nil {
-		return err
-	}
-	if st == nil {
-		return errors.New("nothing has been synced yet: run `shipline sync`")
 	}
 	answer := struct {
 		Folder  string         `json:"folder"`
 		Project *state.Project `json:"project"`
 	}{}
+	if answer.Folder, answer.Project, err = locate(cfg, dir); err != nil {
+		return err
+	}
+	return printJSON(stdout, answer)
+}
+
+// locate returns the project folder that dir sits in and the project the cached state says it
+// belongs to: nil when the folder is no project yet. It needs no network.
+func locate(cfg config.Config, dir string) (folder string, project *state.Project, err error) {
+	path, err := absolute(dir)
+	if err != nil {
+		return "", nil, err
+	}
+	cacheDir, err := config.CacheDir()
+	if err != nil {
+		return "", nil, err
+	}
+	st, err := state.Load(cacheDir)
+	if err != nil {
+		return "", nil, err
+	}
+	if st == nil {
+		return "", nil, errors.New("nothing has been synced yet: run `shipline sync`")
+	}
 	folder, ok := state.FolderUnder(path, cfg.Roots)
 	if !ok {
-		return fmt.Errorf("%s is not inside a project folder of the configured roots", path)
+		return "", nil, fmt.Errorf("%s is not inside a project folder of the configured roots", path)
 	}
-	answer.Folder = folder
-	answer.Project = st.ProjectFor(folder)
-	return printJSON(stdout, answer)
+	return folder, st.ProjectFor(folder), nil
+}
+
+// change runs one operation that changes the account and refreshes the cached state, which the
+// hook and the reminder read.
+func change(ctx context.Context, cfg config.Config, name string, input any) error {
+	c, err := client(cfg)
+	if err != nil {
+		return err
+	}
+	if err := c.Op(ctx, name, input, nil); err != nil {
+		return err
+	}
+	if err := refreshState(ctx, c); err != nil {
+		return fmt.Errorf("the operation was done, but the local cache could not be refreshed: %w", err)
+	}
+	return nil
+}
+
+// cmdAdd puts a task on the backlog of the project the current folder belongs to. It is what the
+// shipline-add skill does in a session.
+func cmdAdd(ctx context.Context, args []string, stdout io.Writer) error {
+	text := strings.TrimSpace(strings.Join(args, " "))
+	if text == "" || strings.HasPrefix(text, "-") {
+		return errors.New("usage: shipline add TEXT")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	folder, project, err := locate(cfg, ".")
+	if err != nil {
+		return err
+	}
+	if project == nil {
+		return fmt.Errorf("%s is not a project in Shipline yet: `shipline project` adds it", folder)
+	}
+	input := map[string]string{"slug": project.Slug, "lane": "backlog", "text": text}
+	if err := change(ctx, cfg, "item.add", input); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "Added to the backlog of %s: %s\n", project.Title, text)
+	return err
+}
+
+// cmdProject adds the current folder as a project, titled as given or after the folder. It is
+// what the shipline-project skill does in a session.
+func cmdProject(ctx context.Context, args []string, stdout io.Writer) error {
+	title := strings.TrimSpace(strings.Join(args, " "))
+	if strings.HasPrefix(title, "-") {
+		return errors.New("usage: shipline project [TITLE]")
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	folder, project, err := locate(cfg, ".")
+	if err != nil {
+		return err
+	}
+	if project != nil {
+		return fmt.Errorf("%s already belongs to %s, which is marked %s in Shipline", folder, project.Title, project.Status)
+	}
+	if title == "" {
+		title = folder
+	}
+	input := struct {
+		Title   string   `json:"title"`
+		Folders []string `json:"folders"`
+	}{title, []string{folder}}
+	if err := change(ctx, cfg, "project.add", input); err != nil {
+		return err
+	}
+	_, err = fmt.Fprintf(stdout, "Added %s to Shipline as %s: in the queue, not yet pulsed.\n", folder, title)
+	return err
 }

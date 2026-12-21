@@ -172,8 +172,9 @@ func MCP(url string) string {
 // its budget, so the skills are named here, where it always reads.
 const Note = "## Shipline\n\n" +
 	"Shipline keeps track of which project is being finished. Its skills are folders in ~/.agents/skills: " +
-	"ship-today (the daily check-in), handoff (the end of a session), ship-pulse, ship-interview, ship-order, " +
-	"ship-promote, ship-draft, ship-extract and shipline (\"shipline add <text>\" puts a task on the backlog of the folder's project). When the user names one, with or without a slash, read its SKILL.md and " +
+	"shipline-today (the daily check-in), shipline-handoff (the end of a session), shipline-add (\"shipline-add <text>\" puts a task " +
+	"on the backlog of the folder's project), shipline-project (adds the folder as a project), shipline-pulse, shipline-interview, " +
+	"shipline-order, shipline-promote, shipline-draft, shipline-extract and shipline-fix. When the user names one, with or without a slash, read its SKILL.md and " +
 	"follow it. Its operations are the tools of the MCP server \"shipline\"; the command \"shipline op\" does " +
 	"the same from a shell that can reach the network."
 

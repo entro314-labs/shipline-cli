@@ -156,7 +156,7 @@ func FolderUnder(dir string, roots []string) (folder string, ok bool) {
 const activeRules = `How to use this when a person is present in the session (in an unattended or scripted run, treat it as background and do not act on it):
 - Open by telling the owner the ship line and the next step, in two lines.
 - If the owner asks for work listed under "Out of scope", or work that does not move toward the ship line, pause once and ask: parking lot, or change the ship line? Then do what they choose. Do not block.
-- At the end of the session, offer /handoff.`
+- At the end of the session, offer /shipline-handoff.`
 
 // Render writes a ship's working state as Markdown, in the shape of a SHIP.md.
 func (sh *Ship) Render() string { return sh.render(time.Now().Local().Format(time.DateOnly)) }
@@ -233,7 +233,7 @@ func (s *State) Note(dir string, roots []string, now time.Time) string {
 	}
 	note := s.note(folder, now.Local().Format(time.DateOnly))
 	if s.LastCheckIn == nil || s.LastCheckIn.Day != now.Local().Format("2006-01-02") {
-		note += "\nNo check-in is recorded for today. If a person is present, offer /ship-today once; it takes two minutes."
+		note += "\nNo check-in is recorded for today. If a person is present, offer /shipline-today once; it takes two minutes."
 	}
 	if stale := s.staleLine(now); stale != "" {
 		note += "\n" + stale
@@ -268,7 +268,7 @@ func (s *State) note(folder, today string) string {
 	if project != nil {
 		lines = append(lines, fmt.Sprintf("Shipping note: %s is marked %s in Shipline.", project.Title, project.Status))
 	} else {
-		lines = append(lines, fmt.Sprintf("Shipping note: %s is not a project in Shipline yet.", folder))
+		lines = append(lines, fmt.Sprintf("Shipping note: %s is not a project in Shipline yet. /shipline-project in a session, or `shipline project` in this folder, adds it to the queue.", folder))
 	}
 	if len(s.Ships) == 0 {
 		lines = append(lines, "No project holds a slot.")

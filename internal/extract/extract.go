@@ -1,7 +1,7 @@
 // Package extract prepares the search for open work in a project: which Claude Code transcript
 // folders and Codex session files belong to it, what the headless session is asked, and what it
 // may do. The reading itself is done by an agent on this machine, Claude Code or Codex,
-// following the ship-extract skill; only the items it finds are sent to Shipline.
+// following the shipline-extract skill; only the items it finds are sent to Shipline.
 //
 // The session reads text nobody vetted (docs, transcripts) with nobody watching, so it is shut
 // in. Claude Code gets the read and search tools and a short list of commands, none of the
@@ -102,23 +102,23 @@ func Newest(dirs, files []string) time.Time {
 	return newest
 }
 
-// SkillPath is where the ship-extract skill file is on this machine: linked for any agent, or
+// SkillPath is where the shipline-extract skill file is on this machine: linked for any agent, or
 // inside the Claude Code plugin.
 func SkillPath(home string) (string, error) {
 	candidates := []string{
-		filepath.Join(home, ".claude", "skills", "ship-extract", "SKILL.md"),
-		filepath.Join(home, ".agents", "skills", "ship-extract", "SKILL.md"),
+		filepath.Join(home, ".claude", "skills", "shipline-extract", "SKILL.md"),
+		filepath.Join(home, ".agents", "skills", "shipline-extract", "SKILL.md"),
 	}
-	plugins, _ := filepath.Glob(filepath.Join(home, ".claude", "plugins", "*", "*", "*", "*", "skills", "ship-extract", "SKILL.md"))
+	plugins, _ := filepath.Glob(filepath.Join(home, ".claude", "plugins", "*", "*", "*", "*", "skills", "shipline-extract", "SKILL.md"))
 	for _, path := range append(candidates, plugins...) {
 		if info, err := os.Stat(path); err == nil && !info.IsDir() {
 			return path, nil
 		}
 	}
-	return "", errors.New("the ship-extract skill was not found: install the Shipline plugin for Claude Code, or run `shipline setup codex --skills PATH` with the path of the skills folder in a copy of the plugin (github.com/entro314-labs/shipline-claude-plugin)")
+	return "", errors.New("the shipline-extract skill was not found: install the Shipline plugin for Claude Code, or run `shipline setup codex --skills PATH` with the path of the skills folder in a copy of the plugin (github.com/entro314-labs/shipline-claude-plugin)")
 }
 
-// FindSkill returns the instructions of the ship-extract skill, without its front matter. The
+// FindSkill returns the instructions of the shipline-extract skill, without its front matter. The
 // skill file is the one place they are written; the session is handed its text, because a
 // session that loads none of the owner's settings does not see the owner's skills either.
 func FindSkill(home string) (string, error) {
@@ -128,7 +128,7 @@ func FindSkill(home string) (string, error) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return "", fmt.Errorf("read the ship-extract skill: %w", err)
+		return "", fmt.Errorf("read the shipline-extract skill: %w", err)
 	}
 	text := string(data)
 	if rest, found := strings.CutPrefix(text, "---\n"); found {

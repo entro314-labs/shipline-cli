@@ -74,8 +74,8 @@ type Facts struct {
 	TotalCommits *int `json:"totalCommits,omitempty"`
 	Commits7d    *int `json:"commits7d,omitempty"`
 	Commits30d   *int `json:"commits30d,omitempty"`
-	// CommitDays counts the commits of the last year on any branch by the local day they were
-	// written, for the activity view.
+	// CommitDays counts the owner's commits of the last year on any branch by the local day they
+	// were written, for the activity view.
 	CommitDays      map[string]int `json:"commitDays,omitzero"`
 	LastCommitDate  *string        `json:"lastCommitDate,omitempty"`
 	LastSubjects    []string       `json:"lastSubjects,omitempty"`
@@ -123,6 +123,25 @@ func run(ctx context.Context, name string, args ...string) (string, error) {
 		return "", fmt.Errorf("%s", reason)
 	}
 	return strings.TrimSpace(stdout.String()), nil
+}
+
+// ownCommits is the git filter for the commits of the person at this computer: the addresses git is
+// configured with here, for every repository and for this one, and their name with an address
+// GitHub gives, which is what a commit made on its website carries. In a fork the rest is the work
+// of the people upstream. Without an address there is nobody to tell apart, and every commit counts.
+func ownCommits(ctx context.Context, repo string) []string {
+	out, err := run(ctx, "git", "-C", repo, "config", "--get-all", "user.email")
+	if err != nil || out == "" {
+		return nil
+	}
+	filter := []string{"--extended-regexp", "--regexp-ignore-case"}
+	for _, email := range lines(out) {
+		filter = append(filter, "--author=<"+regexp.QuoteMeta(email)+">")
+	}
+	if name, err := run(ctx, "git", "-C", repo, "config", "user.name"); err == nil && name != "" {
+		filter = append(filter, "--author=^"+regexp.QuoteMeta(name)+` <[^>]*@users\.noreply\.github\.com>`)
+	}
+	return filter
 }
 
 func cut(text string, limit int) string {
@@ -238,10 +257,11 @@ func Folder(ctx context.Context, path string, github bool) Facts {
 		facts.HeadSHA = &head
 	}
 	facts.TotalCommits = count("HEAD")
-	// Recent activity counts every branch, so work on a feature branch is seen.
-	facts.Commits7d = count("--since=7.days", "--all")
-	facts.Commits30d = count("--since=30.days", "--all")
-	if out, ok := git("log", "--all", "--since=1.year", "--format=%ad", "--date=short-local"); ok {
+	// Recent activity is the owner's own, on every branch, so work on a feature branch is seen.
+	own := ownCommits(ctx, path)
+	facts.Commits7d = count(append([]string{"--since=7.days", "--all"}, own...)...)
+	facts.Commits30d = count(append([]string{"--since=30.days", "--all"}, own...)...)
+	if out, ok := git(append([]string{"log", "--all", "--since=1.year", "--format=%ad", "--date=short-local"}, own...)...); ok {
 		// A year without commits is said as an empty count, not left out.
 		facts.CommitDays = CountDays(lines(out))
 	}
@@ -481,7 +501,7 @@ func CountDays(dates []string) map[string]int {
 	return days
 }
 
-// CommitsSince counts the commits on any branch in the last days for a project folder. A folder
+// CommitsSince counts the owner's commits on any branch in the last days for a project folder. A folder
 // that is not itself a repository is counted through the repositories directly inside it. A
 // repository that cannot be read counts as zero.
 func CommitsSince(ctx context.Context, folder string, days int) int {
@@ -501,7 +521,8 @@ func CommitsSince(ctx context.Context, folder string, days int) int {
 	}
 	total := 0
 	for _, repo := range repos {
-		out, err := run(ctx, "git", "-C", repo, "rev-list", "--count", "--all", fmt.Sprintf("--since=%d.days", days))
+		args := []string{"-C", repo, "rev-list", "--count", "--all", fmt.Sprintf("--since=%d.days", days)}
+		out, err := run(ctx, "git", append(args, ownCommits(ctx, repo)...)...)
 		if err != nil {
 			continue
 		}

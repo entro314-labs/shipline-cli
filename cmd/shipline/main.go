@@ -99,7 +99,7 @@ Usage:
                                              not yet pulsed
   shipline plan [SLUG]                       The plan brief of the folder's project (or SLUG), to
                                              paste into an agent; shipline plan | pbcopy copies it
-  shipline drift [--days N]                  One sentence on where the commits went
+  shipline drift [--days N]                  One sentence on where your commits went
   shipline config remind-at HH:MM|off        When the daily reminder fires
   shipline config extract on|off             Whether extract runs on Mondays and Thursdays at 10:30
   shipline config extract-with claude|codex|auto

@@ -25,10 +25,13 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/entro314-labs/shipline-cli/internal/agentsetup"
 	"github.com/entro314-labs/shipline-cli/internal/api"
-	"github.com/entro314-labs/shipline-cli/internal/codexsetup"
 	"github.com/entro314-labs/shipline-cli/internal/config"
+	"github.com/entro314-labs/shipline-cli/internal/doctor"
 	"github.com/entro314-labs/shipline-cli/internal/extract"
+	"github.com/entro314-labs/shipline-cli/internal/hook"
+	"github.com/entro314-labs/shipline-cli/internal/mcpbridge"
 	"github.com/entro314-labs/shipline-cli/internal/quiet"
 	"github.com/entro314-labs/shipline-cli/internal/scan"
 	"github.com/entro314-labs/shipline-cli/internal/service"
@@ -51,46 +54,86 @@ func versionOf(set string, info *debug.BuildInfo, ok bool) string {
 	return set
 }
 
+// usage lists every command with the first sentence of its row in README.md, in the same order
+// and words; code marks are left out, since this is printed to a terminal.
 const usage = `shipline: the Shipline CLI, the half of Shipline that runs on your computer
 
 Usage:
-  shipline login [--url URL] [--name NAME]   sign this machine in with a device code
-  shipline roots [add|remove PATH]           the folders whose children are projects
-  shipline sync [--github] [--quiet]         scan the roots, send the facts, cache the state
-  shipline status                            what is configured and when it last synced
-  shipline scan PATH [--github]              print the facts of one folder as JSON
-  shipline ops                               list the operations of the account
-  shipline op NAME [JSON]                    run one operation, e.g. op item.add '{…}'
-  shipline hook session-start                the session hook of Claude Code and Codex: print the
-                                             session note
-  shipline where [PATH]                      which project a folder belongs to, as JSON
-  shipline add TEXT                          put the text, word for word, on the backlog of the
-                                             project the folder you are in belongs to
-  shipline project [TITLE]                   add the folder you are in as a project: in the
-                                             queue, not yet pulsed
-  shipline plan [SLUG]                       the plan brief of this folder's project (or SLUG),
-                                             to paste into an agent: e.g. shipline plan | pbcopy
-  shipline mcp-headers                       the sign-in header for Shipline's MCP server, as JSON
-                                             (Claude Code calls this; see the plugin's .mcp.json)
-  shipline drift [--days N]                  one sentence on where the commits went
-  shipline remind                            show the daily reminder now
-  shipline snooze 2h|tomorrow|3d|off         keep the reminder quiet: for some hours (it then
-                                             shows at the next sync), until tomorrow, or for days
-  shipline snooze note 1d|1w|off [PATH]      stop the session note of a folder that is not your
+  shipline login [--url URL] [--name NAME]   Signs this machine in with a device code you approve in
+                                             the browser
+  shipline roots [add|remove PATH]           The folders whose children are projects
+  shipline sync [--github] [--quiet]         Scans every folder under the roots (git facts, README
+                                             head; with --github, visibility, licence, releases and
+                                             workflow results through gh), stores them as dated
+                                             snapshots, and refreshes the cache
+  shipline status                            What is configured and when it last synced
+  shipline scan PATH [--github]              The facts of one folder as JSON
+  shipline ops                               Every operation of the account, with its description
+  shipline op NAME [JSON]                    Runs one, e.g. shipline op item.add
+                                             '{"slug":"boats","lane":"parking","text":"Dark mode"}'
+  shipline hook session-start [--format claude|agy|gemini]
+                                             The SessionStart hook of a coding agent: prints the
+                                             working state in a folder of a project that holds a
+                                             slot, one short note in any other project folder,
+                                             nothing elsewhere. As plain text for Claude Code and
+                                             Codex, as the JSON Antigravity (agy) or Gemini CLI
+                                             reads
+  shipline remind                            The daily reminder now, as a notification
+  shipline snooze 2h|tomorrow|3d|off         Keeps the daily reminder quiet: for some hours, after
+                                             which it shows again at the next sync (so within half
+                                             an hour of the time asked); until tomorrow; or for up
+                                             to two weeks
+  shipline snooze note 1d|1w|off [PATH]      Stops the session note in a folder that is not your
                                              slot's project, for a day or a week
   shipline extract [--dry-run] [--all] [--with claude|codex] [SLUG …]
-                                             look for open work in docs and transcripts and
-                                             propose it to each project's inbox (runs Claude Code,
-                                             or Codex)
-  shipline setup codex [--remove] [--skills DIR]
-                                             connect Codex: the session note, the MCP server and
-                                             the skills (see the README)
-  shipline service install|uninstall         run sync every half hour and the reminder daily
-  shipline config remind-at HH:MM|off        when the daily reminder fires
-  shipline config extract on|off             run extract on Mondays and Thursdays at 10:30
+                                             Looks for work that was deferred, half-built, mocked or
+                                             left open in each project's docs, memory files and the
+                                             session transcripts of Claude Code, Codex, Antigravity
+                                             and Gemini CLI, checks it
+                                             against the code, and proposes what is still pending to
+                                             the project's inbox
+  shipline where [PATH]                      Which project a folder belongs to, as JSON
+  shipline add TEXT                          Puts the text, word for word, on the backlog of the
+                                             project the folder you are in belongs to
+  shipline project [TITLE]                   Adds the folder you are in as a project: in the queue,
+                                             not yet pulsed
+  shipline plan [SLUG]                       The plan brief of the folder's project (or SLUG), to
+                                             paste into an agent; shipline plan | pbcopy copies it
+  shipline drift [--days N]                  One sentence on where the commits went
+  shipline config remind-at HH:MM|off        When the daily reminder fires
+  shipline config extract on|off             Whether extract runs on Mondays and Thursdays at 10:30
   shipline config extract-with claude|codex|auto
-                                             the agent that reads for extract
-  shipline version
+                                             The agent that reads for extract: auto is Claude Code
+                                             when it is installed, and Codex only when it is not
+  shipline config handoff-reminder on|off    Whether Claude Code says once per session, when it
+                                             stops, that commits landed in the project of a slot
+                                             and no handoff was written today (shipline hook stop,
+                                             which the plugin runs). Off until switched on
+  shipline setup codex [--remove] [--skills DIR]
+                                             Connects Codex: adds the session hook to
+                                             ~/.codex/hooks.json, Shipline's MCP server to
+                                             ~/.codex/config.toml (signed in through shipline
+                                             mcp-headers, so no token is written there), a note in
+                                             ~/.codex/AGENTS.md naming the skills, and links the
+                                             skills into ~/.agents/skills
+  shipline setup gemini [--remove] [--skills DIR]
+                                             Connects Gemini CLI: adds the session hook and
+                                             Shipline's MCP server (as shipline mcp) to
+                                             ~/.gemini/settings.json, and links the skills into
+                                             ~/.agents/skills
+  shipline mcp                               Shipline's MCP server over stdin and stdout, for an agent
+                                             that starts one as a command (Antigravity, Gemini CLI):
+                                             passes each message to the instance, signed in as this
+                                             machine is
+  shipline doctor [claude|codex|agy|gemini]  Says how this computer is connected: the sign-in, the
+                                             roots, the cache, and each coding agent's hook, MCP
+                                             server and skills, with the fix for what is missing.
+                                             Changes nothing
+  shipline version                           The version of the binary
+  shipline mcp-headers                       Prints the sign-in header for Shipline's MCP server as
+                                             JSON, for Claude Code's headersHelper
+  shipline service install|uninstall         The background service: runs sync every half hour and
+                                             the reminder daily
 `
 
 func main() {
@@ -134,6 +177,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = cmdPlan(ctx, args[1:], stdout)
 	case "mcp-headers":
 		err = cmdMcpHeaders(stdout)
+	case "mcp":
+		err = cmdMcp(ctx, stdin, stdout)
+	case "doctor":
+		err = cmdDoctor(ctx, args[1:], stdout)
 	case "drift":
 		err = cmdDrift(ctx, args[1:], stdout)
 	case "remind":
@@ -273,16 +320,22 @@ func cmdRoots(args []string, stdout io.Writer) error {
 	if err != nil {
 		return err
 	}
+	// A root is kept by its real path: agents report the folder they work in with its symbolic
+	// links followed (/private/… on macOS), and Claude Code names its transcript folders after it.
+	real := path
+	if followed, err := filepath.EvalSymlinks(path); err == nil {
+		real = followed
+	}
 	if args[0] == "add" {
-		info, err := os.Stat(path)
+		info, err := os.Stat(real)
 		if err != nil || !info.IsDir() {
 			return fmt.Errorf("%s is not a folder", path)
 		}
-		if !slices.Contains(cfg.Roots, path) {
-			cfg.Roots = append(cfg.Roots, path)
+		if !slices.Contains(cfg.Roots, real) {
+			cfg.Roots = append(cfg.Roots, real)
 		}
 	} else {
-		cfg.Roots = slices.DeleteFunc(cfg.Roots, func(root string) bool { return root == path })
+		cfg.Roots = slices.DeleteFunc(cfg.Roots, func(root string) bool { return root == path || root == real })
 	}
 	return config.Save(cfg)
 }
@@ -294,32 +347,20 @@ type folderFacts struct {
 
 // scanRoots collects the facts of every project folder under the roots, a few at a time.
 func scanRoots(ctx context.Context, roots []string, github bool) ([]folderFacts, error) {
-	type job struct{ name, path string }
-	var jobs []job
-	seen := map[string]string{}
-	for _, root := range roots {
-		names, err := scan.List(root)
-		if err != nil {
-			return nil, err
-		}
-		for _, name := range names {
-			if other, clash := seen[name]; clash {
-				return nil, fmt.Errorf("the folder name %s exists under both %s and %s; folder names must be unique across roots", name, other, root)
-			}
-			seen[name] = root
-			jobs = append(jobs, job{name, filepath.Join(root, name)})
-		}
+	found, err := scan.Folders(roots)
+	if err != nil {
+		return nil, err
 	}
-	results := make([]folderFacts, len(jobs))
+	results := make([]folderFacts, len(found))
 	limit := make(chan struct{}, 6)
 	var wg sync.WaitGroup
-	for i, j := range jobs {
+	for i, folder := range found {
 		wg.Add(1)
 		limit <- struct{}{}
 		go func() {
 			defer wg.Done()
 			defer func() { <-limit }()
-			results[i] = folderFacts{Folder: j.name, Facts: scan.Folder(ctx, j.path, github)}
+			results[i] = folderFacts{Folder: folder.Name, Facts: scan.Folder(ctx, folder.Path, github)}
 		}()
 	}
 	wg.Wait()
@@ -623,37 +664,96 @@ func cmdOp(ctx context.Context, args []string, stdout io.Writer) error {
 	return printJSON(stdout, value)
 }
 
-// cmdHook prints what a Claude Code session should be told. It reads the hook's JSON from
-// stdin for the working directory, uses only the cached state, and says in one line when it
+// cmdHook prints what a session should be told, in the form its agent reads (--format: plain
+// text for Claude Code and Codex, JSON for Antigravity and Gemini CLI). It reads the hook's JSON
+// from stdin for the working directory, uses only the cached state, and says in one line when it
 // cannot build the note.
 func cmdHook(args []string, stdin io.Reader, stdout io.Writer) {
-	if len(args) != 1 || args[0] != "session-start" {
+	if len(args) == 1 && args[0] == "stop" {
+		// Whatever goes wrong, the end of a turn is not the place to say so.
+		if reminder, err := handoffReminder(stdin); err == nil && reminder != "" {
+			fmt.Fprintln(stdout, reminder)
+		}
+		return
+	}
+	if len(args) == 0 || args[0] != "session-start" {
+		return
+	}
+	flags := flag.NewFlagSet("hook session-start", flag.ContinueOnError)
+	flags.SetOutput(io.Discard)
+	format := flags.String("format", hook.Claude, "the agent that reads the note: claude (also Codex), agy or gemini")
+	if err := flags.Parse(args[1:]); err != nil || flags.NArg() > 0 {
 		return
 	}
 	note, err := sessionNote(stdin)
 	if err != nil {
-		fmt.Fprintf(stdout, "Shipping: the session note could not be built (%v).\n", err)
-		return
+		note = fmt.Sprintf("Shipping: the session note could not be built (%v).", err)
 	}
-	if note != "" {
-		fmt.Fprintln(stdout, note)
+	// An unknown format prints nothing: a hook must never break a session.
+	if out, err := hook.Output(*format, note); err == nil {
+		fmt.Fprint(stdout, out)
 	}
 }
 
-func sessionNote(stdin io.Reader) (string, error) {
-	var payload struct {
-		Cwd string `json:"cwd"`
+// handoffReminder is what the Stop hook of Claude Code prints, as the JSON it reads: one message
+// to the owner, once per session, when the owner switched the reminder on, the session's folder
+// belongs to a project in a slot, commits landed there in the last day, and the last handoff
+// was not written today. It is empty in every other case. Nothing leaves the machine: it reads
+// the config, the cached state and the folder's own git history.
+func handoffReminder(stdin io.Reader) (string, error) {
+	cfg, err := config.Load()
+	if err != nil || !cfg.HandoffReminder {
+		return "", err
 	}
-	data, err := io.ReadAll(io.LimitReader(stdin, 1<<20))
+	payload, err := hook.Read(stdin)
 	if err != nil {
-		return "", fmt.Errorf("read the hook input: %w", err)
+		return "", err
 	}
-	if len(data) > 0 {
-		if err := json.Unmarshal(data, &payload); err != nil {
-			return "", fmt.Errorf("the hook input is not JSON: %w", err)
+	dir := payload.Dir()
+	if dir == "" {
+		if dir, err = os.Getwd(); err != nil {
+			return "", err
 		}
 	}
-	dir := payload.Cwd
+	cacheDir, err := config.CacheDir()
+	if err != nil {
+		return "", err
+	}
+	st, err := state.Load(cacheDir)
+	if err != nil || st == nil {
+		return "", err
+	}
+	folder, ok := state.FolderUnder(dir, cfg.Roots)
+	if !ok {
+		return "", nil
+	}
+	now := time.Now()
+	title, due := st.HandoffDue(folder, now.Local().Format(time.DateOnly))
+	if !due {
+		return "", nil
+	}
+	// The repository the session worked in: the folder itself, or the one a worktree was made from.
+	repo := dir
+	if main := scan.MainWorktree(dir); main != "" {
+		repo = main
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if scan.CommitsSince(ctx, repo, 1) == 0 || !quiet.First(cacheDir, payload.Session(), "handoff", now) {
+		return "", nil
+	}
+	message, err := json.Marshal(map[string]string{
+		"systemMessage": fmt.Sprintf("Shipline: commits landed in %s today and no handoff is written yet. /shipline-handoff records what changed.", title),
+	})
+	return string(message), err
+}
+
+func sessionNote(stdin io.Reader) (string, error) {
+	payload, err := hook.Read(stdin)
+	if err != nil {
+		return "", err
+	}
+	dir := payload.Dir()
 	if dir == "" {
 		if dir, err = os.Getwd(); err != nil {
 			return "", fmt.Errorf("find the working directory: %w", err)
@@ -671,25 +771,33 @@ func sessionNote(stdin io.Reader) (string, error) {
 	if err != nil || st == nil {
 		return "", err
 	}
+	// Outside every root there is nothing to say.
+	folder, ok := state.FolderUnder(dir, cfg.Roots)
+	if !ok {
+		return "", nil
+	}
 	now := time.Now()
 	// The owner may have asked for silence in a folder that is not their slot's project. The
 	// working state of the project in a slot is never silenced.
-	if folder, ok := state.FolderUnder(dir, cfg.Roots); ok {
-		if project := st.ProjectFor(folder); project == nil || project.Status != "active" {
-			configDir, err := config.Dir()
-			if err != nil {
-				return "", err
-			}
-			notes, err := quiet.Load(configDir)
-			if err != nil {
-				return "", err
-			}
-			if notes.Quiet(folder, now) {
-				return "", nil
-			}
+	if project := st.ProjectFor(folder); project == nil || project.Status != "active" {
+		configDir, err := config.Dir()
+		if err != nil {
+			return "", err
+		}
+		notes, err := quiet.Load(configDir)
+		if err != nil {
+			return "", err
+		}
+		if notes.Quiet(folder, now) {
+			return "", nil
 		}
 	}
-	return st.Note(dir, cfg.Roots, now), nil
+	note := st.Note(folder, now)
+	// The hook can be registered twice for one session; only the first says the note.
+	if note != "" && !quiet.Once(cacheDir, payload.Session(), now) {
+		return "", nil
+	}
+	return note, nil
 }
 
 func osascript(script []string, argv ...string) error {
@@ -815,15 +923,17 @@ func cmdService(args []string, stdout io.Writer) error {
 	}
 }
 
-// cmdSetup connects another agent to Shipline. Codex is the one it knows: the session note
-// through Codex's own hooks file, the MCP server through its config, and the skills where Codex
-// looks for them. Each file is merged into, never replaced, and --remove takes out what was added.
+// cmdSetup connects an agent that takes no plugin of Shipline's: the session note through the
+// agent's own hooks, the MCP server through its config, and the skills where it looks for them.
+// Each file is merged into, never replaced, and --remove takes out what was added. Antigravity
+// needs none of this: it installs the plugin (agy plugin install).
 func cmdSetup(args []string, stdout io.Writer) error {
-	const use = "usage: shipline setup codex [--remove] [--skills DIR]"
-	if len(args) == 0 || args[0] != "codex" {
+	const use = "usage: shipline setup codex|gemini [--remove] [--skills DIR]"
+	if len(args) == 0 || (args[0] != "codex" && args[0] != "gemini") {
 		return errors.New(use)
 	}
-	flags := flag.NewFlagSet("setup codex", flag.ContinueOnError)
+	agent := args[0]
+	flags := flag.NewFlagSet("setup "+agent, flag.ContinueOnError)
 	remove := flags.Bool("remove", false, "take out what setup added")
 	skills := flags.String("skills", "", "the folder that holds the Shipline skills (skills in a copy of the plugin)")
 	if err := flags.Parse(args[1:]); err != nil || flags.NArg() > 0 {
@@ -833,71 +943,41 @@ func cmdSetup(args []string, stdout io.Writer) error {
 	if err != nil {
 		return fmt.Errorf("find the home directory: %w", err)
 	}
-	codexHome := os.Getenv("CODEX_HOME")
-	if codexHome == "" {
-		codexHome = filepath.Join(home, ".codex")
+	// Where the agent keeps its settings, and what it is called.
+	agentHome, name := filepath.Join(home, ".gemini"), "Gemini CLI"
+	if agent == "codex" {
+		name = "Codex"
+		if agentHome = os.Getenv("CODEX_HOME"); agentHome == "" {
+			agentHome = filepath.Join(home, ".codex")
+		}
 	}
-	if info, err := os.Stat(codexHome); err != nil || !info.IsDir() {
-		return fmt.Errorf("the folder of Codex was not found at %s: install Codex and start it once first", codexHome)
+	if info, err := os.Stat(agentHome); err != nil || !info.IsDir() {
+		return fmt.Errorf("the folder of %s was not found at %s: install %s and start it once first", name, agentHome, name)
+	}
+	say := func(report []string) {
+		for _, line := range report {
+			fmt.Fprintln(stdout, line)
+		}
+	}
+	if *remove {
+		uninstall := agentsetup.UninstallGemini
+		if agent == "codex" {
+			uninstall = agentsetup.Uninstall
+		}
+		report, err := uninstall(agentHome)
+		if err != nil {
+			return err
+		}
+		say(report)
+		fmt.Fprintln(stdout, "The skills in ~/.agents/skills were left: other agents read them too.")
+		return nil
 	}
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
-	// change reads a file (a missing one is empty), applies edit and writes it back when it differs.
-	change := func(name, done, same string, edit func(string) (string, bool, error)) error {
-		path := filepath.Join(codexHome, name)
-		data, err := os.ReadFile(path)
-		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("read %s: %w", path, err)
-		}
-		out, changed, err := edit(string(data))
-		if err != nil {
-			return fmt.Errorf("%s: %w", path, err)
-		}
-		if !changed {
-			fmt.Fprintf(stdout, "%s (%s)\n", same, path)
-			return nil
-		}
-		if err := codexsetup.WriteFile(path, []byte(out)); err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "%s (%s)\n", done, path)
-		return nil
-	}
-	hook := func(edit func([]byte) ([]byte, bool, error)) func(string) (string, bool, error) {
-		return func(text string) (string, bool, error) {
-			out, changed, err := edit([]byte(text))
-			return string(out), changed, err
-		}
-	}
-	if *remove {
-		if err := errors.Join(
-			change("hooks.json", "Removed the session hook", "No session hook of Shipline's", hook(codexsetup.RemoveHook)),
-			change("config.toml", "Removed the MCP server", "No MCP server of Shipline's", codexsetup.TOML.Cut),
-			change("AGENTS.md", "Removed the note", "No note of Shipline's", codexsetup.Markdown.Cut),
-		); err != nil {
-			return err
-		}
-		fmt.Fprintln(stdout, "The skills in ~/.agents/skills were left: other agents read them too.")
-		return nil
-	}
-	mcp := func(text string) (string, bool, error) {
-		// A server the owner added by hand under the same name is theirs.
-		if !strings.Contains(text, codexsetup.TOML.Begin) && strings.Contains(text, "[mcp_servers.shipline]") {
-			return text, false, nil
-		}
-		return codexsetup.TOML.Put(text, codexsetup.MCP(cfg.URL))
-	}
-	if err := errors.Join(
-		change("hooks.json", "Added the session hook", "The session hook is already there", hook(codexsetup.AddHook)),
-		change("config.toml", "Added the MCP server", "The MCP server is already there", mcp),
-		change("AGENTS.md", "Added a note on where the skills are", "The note is already there", func(text string) (string, bool, error) {
-			return codexsetup.Markdown.Put(text, codexsetup.Note)
-		}),
-	); err != nil {
-		return err
-	}
+	// Where the skills are is found before anything is written: a setup that cannot finish
+	// changes nothing.
 	from := *skills
 	if from == "" {
 		path, err := extract.SkillPath(home)
@@ -913,23 +993,31 @@ func cmdSetup(args []string, stdout io.Writer) error {
 		return fmt.Errorf("find the skills: %w", err)
 	}
 	to := filepath.Join(home, ".agents", "skills")
-	if resolved, _ := filepath.EvalSymlinks(to); resolved != from {
-		linked, kept, err := codexsetup.LinkSkills(from, to)
-		if err != nil {
-			return err
-		}
-		fmt.Fprintf(stdout, "Linked %d skills into %s.\n", len(linked), to)
-		if len(kept) > 0 {
-			fmt.Fprintf(stdout, "Left alone, because something else has the name: %s.\n", strings.Join(kept, ", "))
-		}
+	// The skills folder may itself be the plugin's: then there is nothing to link.
+	if resolved, _ := filepath.EvalSymlinks(to); resolved == from {
+		to = ""
 	}
-	fmt.Fprint(stdout, "\nOne step is yours: Codex runs a new hook only after you trust it. Start codex, type /hooks, and trust the Shipline entry.\nCodex's commands cannot reach the network unless you let them, so in Codex the skills use the MCP tools.\n")
+	var report []string
+	if agent == "codex" {
+		report, err = agentsetup.Install(agentHome, cfg.URL, from, to)
+	} else {
+		report, err = agentsetup.InstallGemini(agentHome, from, to)
+	}
+	if err != nil {
+		return err
+	}
+	say(report)
+	if agent == "codex" {
+		fmt.Fprint(stdout, "\nOne step is yours: Codex runs a new hook only after you trust it. Start codex, type /hooks, and trust the Shipline entry.\nCodex's commands cannot reach the network unless you let them, so in Codex the skills use the MCP tools.\n")
+	} else {
+		fmt.Fprint(stdout, "\nGemini CLI starts Shipline's MCP server as `shipline mcp`, signed in as this machine is. Run /hooks in gemini to see the session hook.\n")
+	}
 	return nil
 }
 
 func cmdConfig(args []string, stdout io.Writer) error {
 	if len(args) != 2 {
-		return errors.New("usage: shipline config remind-at HH:MM|off | extract on|off | extract-with claude|codex|auto")
+		return errors.New("usage: shipline config remind-at HH:MM|off | extract on|off | extract-with claude|codex|auto | handoff-reminder on|off")
 	}
 	cfg, err := config.Load()
 	if err != nil {
@@ -952,6 +1040,11 @@ func cmdConfig(args []string, stdout io.Writer) error {
 			return errors.New("usage: shipline config extract on|off")
 		}
 		cfg.Extract = args[1] == "on"
+	case "handoff-reminder":
+		if args[1] != "on" && args[1] != "off" {
+			return errors.New("usage: shipline config handoff-reminder on|off")
+		}
+		cfg.HandoffReminder = args[1] == "on"
 	case "extract-with":
 		switch args[1] {
 		case "auto":
@@ -962,7 +1055,7 @@ func cmdConfig(args []string, stdout io.Writer) error {
 			return errors.New("usage: shipline config extract-with claude|codex|auto")
 		}
 	default:
-		return fmt.Errorf("unknown setting %q: use remind-at, extract or extract-with", args[0])
+		return fmt.Errorf("unknown setting %q: use remind-at, extract, extract-with or handoff-reminder", args[0])
 	}
 	if err := config.Save(cfg); err != nil {
 		return err
@@ -974,7 +1067,7 @@ func cmdConfig(args []string, stdout io.Writer) error {
 // changedSince says whether anything happened in a project since it was last looked through:
 // a commit in one of its folders, a moved HEAD, or a transcript written.
 func changedSince(ctx context.Context, job extract.Job, last extract.LogEntry) bool {
-	if extract.Newest(job.Transcripts, job.Sessions).After(last.At) {
+	if extract.Newest(job.Transcripts, job.Files()).After(last.At) {
 		return true
 	}
 	days := int(time.Since(last.At).Hours()/24) + 1
@@ -1046,17 +1139,15 @@ func cmdExtract(ctx context.Context, args []string, stdout io.Writer) error {
 		return err
 	}
 
+	found, err := scan.Folders(cfg.Roots)
+	if err != nil {
+		return err
+	}
 	paths := map[string]string{}
 	var everyFolder []string
-	for _, root := range cfg.Roots {
-		names, err := scan.List(root)
-		if err != nil {
-			return err
-		}
-		for _, name := range names {
-			paths[name] = filepath.Join(root, name)
-			everyFolder = append(everyFolder, paths[name])
-		}
+	for _, folder := range found {
+		paths[folder.Name] = folder.Path
+		everyFolder = append(everyFolder, folder.Path)
 	}
 	transcriptRoot := filepath.Join(home, ".claude", "projects")
 	var entries []string
@@ -1076,6 +1167,19 @@ func cmdExtract(ctx context.Context, args []string, stdout io.Writer) error {
 	}
 	if compressed > 0 {
 		fmt.Fprintf(stdout, "%d older Codex sessions are compressed (.zst) and were not looked at.\n", compressed)
+	}
+	// Antigravity and Gemini CLI both keep their sessions under ~/.gemini.
+	geminiHome := filepath.Join(home, ".gemini")
+	antigravity, skipped, err := extract.AntigravityTranscripts(ctx, geminiHome, everyFolder)
+	if err != nil {
+		return err
+	}
+	if skipped != "" {
+		fmt.Fprintln(stdout, skipped)
+	}
+	gemini, err := extract.GeminiSessions(geminiHome, everyFolder)
+	if err != nil {
+		return err
 	}
 
 	for _, slug := range wanted {
@@ -1109,6 +1213,8 @@ func cmdExtract(ctx context.Context, args []string, stdout io.Writer) error {
 			job.Transcripts = append(job.Transcripts, filepath.Join(transcriptRoot, entry))
 		}
 		job.Sessions = extract.SessionsOf(sessions, job.Folders)
+		job.Antigravity = extract.Of(antigravity, job.Folders)
+		job.Gemini = extract.Of(gemini, job.Folders)
 		last := log[project.Slug]
 		if !named && !*all && !last.At.IsZero() && !changedSince(ctx, job, last) {
 			fmt.Fprintf(stdout, "%s: nothing new since %s, skipped.\n", project.Title, last.At.Format("2006-01-02"))
@@ -1117,6 +1223,8 @@ func cmdExtract(ctx context.Context, args []string, stdout io.Writer) error {
 		if !*all && !last.At.IsZero() {
 			job.Cutoff = last.At
 			job.Sessions = extract.SessionsSince(job.Sessions, last.At)
+			job.Antigravity = extract.SessionsSince(job.Antigravity, last.At)
+			job.Gemini = extract.SessionsSince(job.Gemini, last.At)
 			changed := map[string][]string{}
 			for _, folder := range job.Folders {
 				if prev := last.HeadSHAs[folder]; prev != "" {
@@ -1129,6 +1237,37 @@ func cmdExtract(ctx context.Context, args []string, stdout io.Writer) error {
 				job.ChangedFiles = changed
 			}
 		}
+		// A computer that never looked through this project goes on from where another of the
+		// owner's computers left off, as far as the files go. Its own sessions were read nowhere.
+		if !*all && last.At.IsZero() {
+			var cursors []extract.Cursor
+			if err := c.Op(ctx, "extract.cursors", map[string]string{"slug": project.Slug}, &cursors); err != nil {
+				fmt.Fprintf(stdout, "%s: where another computer left off could not be read (%v), so it is read in full.\n", project.Title, err)
+			}
+			heads := map[string]string{}
+			for _, folder := range job.Folders {
+				heads[folder] = scan.HeadSHA(ctx, folder)
+			}
+			at, files, unchanged, ok := extract.Elsewhere(cursors, project.Folders, paths, heads, func(folder, sha string) []string {
+				if !scan.HasCommit(ctx, folder, sha) {
+					return nil
+				}
+				return append([]string{}, scan.ChangedFilesSince(ctx, folder, sha)...)
+			})
+			if ok {
+				job.Elsewhere, job.ChangedFiles, job.Unchanged = at, files, unchanged
+				nothingHere := len(job.Transcripts) == 0 && len(job.Files()) == 0
+				if !named && nothingHere && len(unchanged) == len(job.Folders) {
+					fmt.Fprintf(stdout, "%s: read on another computer on %s and unchanged since, skipped.\n", project.Title, at.Local().Format("2006-01-02"))
+					// From here on this computer has its own record of the project.
+					log[project.Slug] = extract.LogEntry{At: time.Now(), HeadSHAs: heads}
+					if err := extract.SaveLog(cacheDir, log); err != nil {
+						return err
+					}
+					continue
+				}
+			}
+		}
 
 		fmt.Fprintf(stdout, "== %s\n", project.Title)
 		runCtx, cancel := context.WithTimeout(ctx, 20*time.Minute)
@@ -1137,15 +1276,14 @@ func cmdExtract(ctx context.Context, args []string, stdout io.Writer) error {
 		places := []string{filepath.Dir(self), os.Getenv("PATH"), filepath.Join(home, ".local", "bin"), filepath.Join(home, ".local", "share", "mise", "shims"), "/opt/homebrew/bin", "/usr/local/bin"}
 		env := append(os.Environ(), "PATH="+strings.Join(places, string(os.PathListSeparator)))
 		var runErr error
-		stopped := false
+		var final extract.Step
 		if runner == extract.Codex {
 			fmt.Fprintln(stdout, "Codex is reading; a project takes a few minutes.")
-			runErr = extractWithCodex(runCtx, c, agent, job, skill, *dryRun, env, stdout)
+			final, runErr = extractWithCodex(runCtx, c, agent, job, skill, *dryRun, env, stdout)
 		} else {
 			cmd := exec.CommandContext(runCtx, agent, extract.Args(job, skill, *dryRun)...)
 			cmd.Dir = job.Folders[0]
 			cmd.Env = env
-			var final extract.Step
 			final, runErr = watchSession(cmd, extract.ClaudeStep, stdout)
 			if final.Final != "" {
 				fmt.Fprintln(stdout, final.Final)
@@ -1153,9 +1291,10 @@ func cmdExtract(ctx context.Context, args []string, stdout io.Writer) error {
 			if runErr == nil && final.Failed {
 				runErr = errors.New("the session ended in an error")
 			}
-			// final.Line is the last step it showed: empty when it never took one.
-			stopped = final.Limit || (runErr != nil && final.Line == "")
 		}
+		// The same for every agent. final.Line is the last step it showed: empty when it never
+		// took one.
+		stopped := final.Limit || (runErr != nil && final.Line == "")
 		cancel()
 		if runErr != nil {
 			failures = append(failures, fmt.Errorf("%s: %w", project.Slug, runErr))
@@ -1178,6 +1317,25 @@ func cmdExtract(ctx context.Context, args []string, stdout io.Writer) error {
 			log[project.Slug] = extract.LogEntry{At: time.Now(), HeadSHAs: heads}
 			if err := extract.SaveLog(cacheDir, log); err != nil {
 				return err
+			}
+			// Said to Shipline too, by the folders' names, so another computer need not read
+			// the same files again. A pass that cannot be recorded there still counts here.
+			type mark struct {
+				Folder string  `json:"folder"`
+				SHA    *string `json:"sha"`
+			}
+			var marks []mark
+			for _, name := range project.Folders {
+				if path, here := paths[name]; here {
+					entry := mark{Folder: name}
+					if sha, known := heads[path]; known {
+						entry.SHA = &sha
+					}
+					marks = append(marks, entry)
+				}
+			}
+			if err := c.Op(ctx, "extract.mark", map[string]any{"slug": project.Slug, "folders": marks}, nil); err != nil {
+				fmt.Fprintf(stdout, "%s: this pass could not be recorded for your other computers (%v).\n", project.Title, err)
 			}
 		}
 	}
@@ -1245,33 +1403,43 @@ func watchSession(cmd *exec.Cmd, step func([]byte) extract.Step, stdout io.Write
 
 // extractWithCodex runs one job in Codex. Codex's sandbox lets the session read and keeps it
 // from the network, so this program does both ends: it fetches what the project already knows
-// and hands it over in the prompt, and it sends the findings the session ends with.
-func extractWithCodex(ctx context.Context, c *api.Client, codex string, job extract.Job, skill string, dryRun bool, env []string, stdout io.Writer) error {
+// and hands it over in the prompt, and it sends the findings the session ends with. The step it
+// returns is what the session last showed and how it ended, for the caller to tell a project
+// that failed from an agent that cannot go on.
+func extractWithCodex(ctx context.Context, c *api.Client, codex string, job extract.Job, skill string, dryRun bool, env []string, stdout io.Writer) (extract.Step, error) {
+	var final extract.Step
 	var known json.RawMessage
 	if err := c.Op(ctx, "items.known", map[string]string{"slug": job.Slug}, &known); err != nil {
-		return err
+		return final, err
 	}
 	dir, err := os.MkdirTemp("", "shipline-extract-")
 	if err != nil {
-		return fmt.Errorf("make a folder for the session's answer: %w", err)
+		return final, fmt.Errorf("make a folder for the session's answer: %w", err)
 	}
 	defer func() { _ = os.RemoveAll(dir) }()
 	schema, out := filepath.Join(dir, "schema.json"), filepath.Join(dir, "findings.json")
 	if err := os.WriteFile(schema, []byte(extract.Schema), 0o600); err != nil {
-		return fmt.Errorf("write the answer's schema: %w", err)
+		return final, fmt.Errorf("write the answer's schema: %w", err)
 	}
 	cmd := exec.CommandContext(ctx, codex, extract.CodexArgs(job, extract.CodexPrompt(job, skill, string(known)), schema, out)...)
 	cmd.Env = env
-	if _, err := watchSession(cmd, extract.CodexStep, stdout); err != nil {
-		return fmt.Errorf("codex: %w", err)
+	final, err = watchSession(cmd, extract.CodexStep, stdout)
+	if final.Failed && final.Final != "" {
+		fmt.Fprintln(stdout, final.Final)
+	}
+	if err != nil {
+		return final, fmt.Errorf("codex: %w", err)
+	}
+	if final.Failed {
+		return final, errors.New("codex: the session ended in an error")
 	}
 	data, err := os.ReadFile(out)
 	if err != nil {
-		return fmt.Errorf("read the session's answer: %w", err)
+		return final, fmt.Errorf("read the session's answer: %w", err)
 	}
 	findings, dropped, err := extract.ParseFindings(data)
 	if err != nil {
-		return err
+		return final, err
 	}
 	if findings.Report != "" {
 		fmt.Fprintln(stdout, findings.Report)
@@ -1283,11 +1451,11 @@ func extractWithCodex(ctx context.Context, c *api.Client, codex string, job extr
 		for _, item := range findings.Items {
 			fmt.Fprintf(stdout, "would propose [%s] %s (%s)\n", item.Kind, item.Text, item.Source)
 		}
-		return nil
+		return final, nil
 	}
 	if len(findings.Items) == 0 {
 		fmt.Fprintln(stdout, "Nothing to propose.")
-		return nil
+		return final, nil
 	}
 	var result struct {
 		Added   []string `json:"added"`
@@ -1295,10 +1463,10 @@ func extractWithCodex(ctx context.Context, c *api.Client, codex string, job extr
 	}
 	input := map[string]any{"slug": job.Slug, "items": findings.Items}
 	if err := c.Op(ctx, "inbox.propose", input, &result); err != nil {
-		return err
+		return final, err
 	}
 	fmt.Fprintf(stdout, "Added %d to the inbox; %d were already known.\n", len(result.Added), len(result.Skipped))
-	return refreshState(ctx, c)
+	return final, refreshState(ctx, c)
 }
 
 // fetchState asks the instance for the current state and writes it to the cache.
@@ -1346,15 +1514,13 @@ func cmdDrift(ctx context.Context, args []string, stdout io.Writer) error {
 	if st == nil {
 		return errors.New("nothing has been synced yet: run `shipline sync`")
 	}
+	found, err := scan.Folders(cfg.Roots)
+	if err != nil {
+		return err
+	}
 	var counts []state.FolderCommits
-	for _, root := range cfg.Roots {
-		names, err := scan.List(root)
-		if err != nil {
-			return err
-		}
-		for _, name := range names {
-			counts = append(counts, state.FolderCommits{Folder: name, Commits: scan.CommitsSince(ctx, filepath.Join(root, name), *days)})
-		}
+	for _, folder := range found {
+		counts = append(counts, state.FolderCommits{Folder: folder.Name, Commits: scan.CommitsSince(ctx, folder.Path, *days)})
 	}
 	fmt.Fprintln(stdout, st.Drift(counts, *days))
 	return nil
@@ -1363,6 +1529,74 @@ func cmdDrift(ctx context.Context, args []string, stdout io.Writer) error {
 // cmdMcpHeaders prints the header that signs an MCP client in to Shipline's MCP server, in the
 // shape Claude Code's `headersHelper` reads. The token stays in the sidecar's own config file,
 // so no MCP configuration has to hold it.
+// cmdDoctor says how this computer is connected to Shipline: the CLI itself, then each coding
+// agent, or the one named. It changes nothing, and fails when something is not as it should be,
+// so a script can tell.
+func cmdDoctor(ctx context.Context, args []string, stdout io.Writer) error {
+	agents := doctor.Agents
+	if len(args) == 1 && slices.Contains(doctor.Agents, args[0]) {
+		agents = args
+	} else if len(args) > 0 {
+		return fmt.Errorf("usage: shipline doctor [%s]", strings.Join(doctor.Agents, "|"))
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	cacheDir, err := config.CacheDir()
+	if err != nil {
+		return err
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return fmt.Errorf("find the home directory: %w", err)
+	}
+	dir, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("find the working directory: %w", err)
+	}
+	reach := func() error {
+		return api.New(cfg.URL, cfg.Token).Do(ctx, http.MethodGet, "/api/state", nil, nil)
+	}
+	sections := []doctor.Section{doctor.CLI(cfg, cacheDir, dir, time.Now(), reach)}
+	for _, agent := range agents {
+		sections = append(sections, doctor.Agent(agent, home))
+	}
+	problems := 0
+	for _, section := range sections {
+		fmt.Fprintf(stdout, "%s\n", section.Title)
+		for _, finding := range section.Findings {
+			mark := "ok"
+			if !finding.OK {
+				mark = "!!"
+				problems++
+			}
+			fmt.Fprintf(stdout, "  %s  %s\n", mark, finding.Text)
+			if finding.Fix != "" {
+				fmt.Fprintf(stdout, "      Fix: %s\n", finding.Fix)
+			}
+		}
+	}
+	if problems > 0 {
+		return fmt.Errorf("%d things need attention", problems)
+	}
+	return nil
+}
+
+// cmdMcp is Shipline's MCP server for an agent that starts one as a command (Antigravity, Gemini
+// CLI): it passes each message on to the instance's MCP endpoint with this machine's sign-in.
+func cmdMcp(ctx context.Context, stdin io.Reader, stdout io.Writer) error {
+	cfg, err := config.Load()
+	if err != nil {
+		return err
+	}
+	if cfg.Token == "" {
+		return errors.New("not signed in: run `shipline login`")
+	}
+	// No overall timeout: a tool call takes as long as it takes.
+	return mcpbridge.Serve(ctx, &http.Client{}, strings.TrimRight(cfg.URL, "/")+"/mcp", cfg.Token, stdin, stdout)
+}
+
 func cmdMcpHeaders(stdout io.Writer) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -1537,7 +1771,7 @@ func cmdProject(ctx context.Context, args []string, stdout io.Writer) error {
 		return fmt.Errorf("%s already belongs to %s, which is marked %s in Shipline", folder, project.Title, project.Status)
 	}
 	if title == "" {
-		title = folder
+		title = filepath.Base(folder)
 	}
 	input := struct {
 		Title   string   `json:"title"`

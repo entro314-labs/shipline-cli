@@ -14,6 +14,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -381,6 +382,96 @@ func List(root string) ([]string, error) {
 	return names, nil
 }
 
+// MainWorktree returns the main working tree of the repository that dir is in a linked worktree of
+// (git worktree add), or "" when dir is in no repository, in a main working tree or in a
+// submodule. An agent often works in a linked worktree outside every root, and that work belongs
+// to the project of the repository it was made from. It reads git's own files and runs nothing,
+// so the session hook can afford it. For a bare repository it is the repository's own folder.
+func MainWorktree(dir string) string {
+	for at := filepath.Clean(dir); ; at = filepath.Dir(at) {
+		link := filepath.Join(at, ".git")
+		if info, err := os.Lstat(link); err == nil {
+			if info.IsDir() {
+				return ""
+			}
+			return mainOf(at, link)
+		}
+		if filepath.Dir(at) == at {
+			return ""
+		}
+	}
+}
+
+// mainOf follows a worktree's .git file to the repository it belongs to.
+func mainOf(worktree, link string) string {
+	data, err := os.ReadFile(link)
+	if err != nil {
+		return ""
+	}
+	gitDir, found := strings.CutPrefix(strings.TrimSpace(string(data)), "gitdir:")
+	if !found {
+		return ""
+	}
+	if gitDir = strings.TrimSpace(gitDir); !filepath.IsAbs(gitDir) {
+		gitDir = filepath.Join(worktree, gitDir)
+	}
+	// Only a linked worktree's git folder names a common one; a submodule's does not.
+	data, err = os.ReadFile(filepath.Join(gitDir, "commondir"))
+	if err != nil {
+		return ""
+	}
+	common := strings.TrimSpace(string(data))
+	if !filepath.IsAbs(common) {
+		common = filepath.Join(gitDir, common)
+	}
+	if common = filepath.Clean(common); filepath.Base(common) == ".git" {
+		return filepath.Dir(common)
+	}
+	return common
+}
+
+// Found is a project folder of this machine and the name it goes by in Shipline.
+type Found struct{ Name, Path string }
+
+// Folders lists the project folders of every root. A folder goes by its own name. When an
+// earlier root already has a folder of that name, it goes by the end of its root's path too,
+// as in "personal/api": the first root keeps the plain name, so adding a root never renames a
+// folder that was synced before, and a real folder name holds no slash to be mistaken for one.
+func Folders(roots []string) ([]Found, error) {
+	var found []Found
+	taken := map[string]bool{}
+	for at, root := range roots {
+		names, err := List(root)
+		if err != nil {
+			return nil, err
+		}
+		for _, name := range names {
+			goesBy := name
+			if taken[name] {
+				goesBy = tail(roots, at) + "/" + name
+			}
+			taken[name] = true
+			found = append(found, Found{goesBy, filepath.Join(root, name)})
+		}
+	}
+	return found, nil
+}
+
+// tail is the shortest end of a root's path that no earlier root ends with; the whole path when
+// every shorter end is shared.
+func tail(roots []string, at int) string {
+	sep := string(filepath.Separator)
+	parts := strings.Split(strings.Trim(roots[at], sep), sep)
+	for from := len(parts) - 1; from >= 0; from-- {
+		end := sep + strings.Join(parts[from:], sep)
+		shared := slices.ContainsFunc(roots[:at], func(earlier string) bool { return strings.HasSuffix(earlier, end) })
+		if !shared {
+			return filepath.ToSlash(end[len(sep):])
+		}
+	}
+	return filepath.ToSlash(roots[at])
+}
+
 // CountDays counts how often each day occurs in a list of dates.
 func CountDays(dates []string) map[string]int {
 	days := map[string]int{}
@@ -428,6 +519,13 @@ func HeadSHA(ctx context.Context, folder string) string {
 		return ""
 	}
 	return out
+}
+
+// HasCommit says whether a repository holds a commit: one that another computer read up to may
+// not have been fetched here yet.
+func HasCommit(ctx context.Context, folder, sha string) bool {
+	_, err := run(ctx, "git", "-C", folder, "cat-file", "-e", sha+"^{commit}")
+	return err == nil
 }
 
 // ChangedFilesSince returns unique repository-relative paths changed between baseSHA and HEAD

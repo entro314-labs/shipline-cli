@@ -41,6 +41,9 @@ type Config struct {
 	// ExtractWith is the agent that does the reading: "claude" or "codex". Empty means Claude
 	// Code when it is installed, and Codex only when it is not.
 	ExtractWith string `json:"extractWith,omitempty"`
+	// HandoffReminder lets the Stop hook of a coding agent say once per session that work was
+	// committed in a slot's project and no handoff was written today. Off until switched on.
+	HandoffReminder bool `json:"handoffReminder,omitempty"`
 }
 
 func home() (string, error) {

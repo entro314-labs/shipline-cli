@@ -135,8 +135,10 @@ func ClaudeStep(line []byte) Step {
 }
 
 // CodexStep reads one line of `codex exec --json`: each command the session ran, its reasoning
-// and what it says along the way, and the tokens the turn used. Its closing message is the
-// findings, which are read from the file Codex writes them to, so it is not shown.
+// and what it says along the way, the tokens the turn used, and a turn that failed with what
+// Codex said about it. A failure that names the usage limit ends the run (see Step.Limit). Its
+// closing message is the findings, which are read from the file Codex writes them to, so it is
+// not shown.
 func CodexStep(line []byte) Step {
 	var event struct {
 		Type string `json:"type"`
@@ -152,6 +154,11 @@ func CodexStep(line []byte) Step {
 			Output    int `json:"output_tokens"`
 			Reasoning int `json:"reasoning_output_tokens"`
 		} `json:"usage"`
+		// An "error" event carries its message at the top, a "turn.failed" one under error.
+		Message string `json:"message"`
+		Error   struct {
+			Message string `json:"message"`
+		} `json:"error"`
 	}
 	if json.Unmarshal(line, &event) != nil {
 		return Step{}
@@ -179,6 +186,14 @@ func CodexStep(line []byte) Step {
 				return Step{Line: "Codex: " + short(text, 200)}
 			}
 		}
+	case "turn.failed", "error":
+		why := event.Error.Message
+		if why == "" {
+			why = event.Message
+		}
+		// Codex words it "You've hit your usage limit", with what to do about it after.
+		limit := strings.Contains(strings.ToLower(why), "usage limit")
+		return Step{Failed: true, Limit: limit, Final: short(why, 300)}
 	case "turn.completed":
 		return Step{Used: fmt.Sprintf("%s input tokens (%s read from cache) and %s output, %s of it reasoning",
 			thousands(event.Usage.Input), thousands(event.Usage.Cached), thousands(event.Usage.Output), thousands(event.Usage.Reasoning))}

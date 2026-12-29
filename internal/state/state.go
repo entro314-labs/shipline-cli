@@ -13,6 +13,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/entro314-labs/shipline-cli/internal/scan"
 )
 
 // Project maps a project to its folders.
@@ -136,21 +138,54 @@ func (sh *Ship) NextStep(today string) string {
 	return ""
 }
 
-// FolderUnder returns the project folder that dir sits in: the first path element below one of
-// the roots. ok is false when dir is in none of them, or is a root itself.
+// resolved is path with its symbolic links followed, so that a root added as ~/code and a session
+// started in /private/…/code (macOS) are compared as the same place. A path that does not exist
+// is only cleaned.
+func resolved(path string) string {
+	if real, err := filepath.EvalSymlinks(path); err == nil {
+		return real
+	}
+	return filepath.Clean(path)
+}
+
+// FolderUnder returns the project folder that dir sits in, by the name scan.Folders gives it: the
+// first path element below one of the roots. ok is false when dir is in none of them, is a root
+// itself, or sits in a folder the scan leaves out (hidden, underscored, node_modules).
+//
+// A linked git worktree counts as the repository it was made from, wherever it is. Symbolic links
+// are followed on both sides. When roots are nested, the deepest one that holds dir decides. A
+// root that cannot be read leaves the plain name; the sync reports such a root.
 func FolderUnder(dir string, roots []string) (folder string, ok bool) {
-	for _, root := range roots {
-		rel, err := filepath.Rel(root, dir)
-		if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if main := scan.MainWorktree(dir); main != "" {
+		dir = main
+	}
+	dir = resolved(dir)
+	sep := string(filepath.Separator)
+	root, rel, depth := "", "", -1
+	for _, candidate := range roots {
+		real := resolved(candidate)
+		below, err := filepath.Rel(real, dir)
+		if err != nil || below == "." || below == ".." || strings.HasPrefix(below, ".."+sep) {
 			continue
 		}
-		first, _, _ := strings.Cut(rel, string(filepath.Separator))
-		if strings.HasPrefix(first, ".") || strings.HasPrefix(first, "_") {
-			return "", false
+		if len(real) > depth {
+			root, rel, depth = candidate, below, len(real)
 		}
-		return first, true
 	}
-	return "", false
+	if depth < 0 {
+		return "", false
+	}
+	first, _, _ := strings.Cut(rel, sep)
+	if strings.HasPrefix(first, ".") || strings.HasPrefix(first, "_") || first == "node_modules" {
+		return "", false
+	}
+	if found, err := scan.Folders(roots); err == nil {
+		path := filepath.Join(root, first)
+		if at := slices.IndexFunc(found, func(f scan.Found) bool { return f.Path == path }); at >= 0 {
+			return found[at].Name, true
+		}
+	}
+	return first, true
 }
 
 const activeRules = `How to use this when a person is present in the session (in an unattended or scripted run, treat it as background and do not act on it):
@@ -158,7 +193,7 @@ const activeRules = `How to use this when a person is present in the session (in
 - If the owner asks for work listed under "Out of scope", or work that does not move toward the ship line, pause once and ask: parking lot, or change the ship line? Then do what they choose. Do not block.
 - At the end of the session, offer /shipline-handoff.`
 
-// Render writes a ship's working state as Markdown, in the shape of a SHIP.md.
+// Render writes a ship's working state as Markdown: what is open, in the order a session needs it.
 func (sh *Ship) Render() string { return sh.render(time.Now().Local().Format(time.DateOnly)) }
 
 func (sh *Ship) render(today string) string {
@@ -167,16 +202,18 @@ func (sh *Ship) render(today string) string {
 	if sh.AfterLine != nil && *sh.AfterLine != "" {
 		fmt.Fprintf(&b, "\nAfter the line: %s\n", *sh.AfterLine)
 	}
-	b.WriteString("\n## Blockers\n\n")
+	// What is done is counted and not listed: a project near its line has dozens, and a note that
+	// opens with them is cut off by the agent before it reaches the next step.
+	b.WriteString("\n## Open blockers\n\n")
 	blockers, done := sh.lane("blocker", today), sh.lane("done", today)
-	if len(blockers)+len(done) == 0 {
-		b.WriteString("None listed.\n")
-	}
-	for _, item := range done {
-		fmt.Fprintf(&b, "- [x] %s\n", item.Text)
+	if len(blockers) == 0 {
+		b.WriteString("None.\n")
 	}
 	for _, item := range blockers {
-		fmt.Fprintf(&b, "- [ ] %s\n", item.Text)
+		fmt.Fprintf(&b, "- %s\n", item.Text)
+	}
+	if len(done) > 0 {
+		fmt.Fprintf(&b, "\nDone so far: %d.\n", len(done))
 	}
 	if strings.TrimSpace(sh.OutOfScope) != "" {
 		b.WriteString("\n## Out of scope until the line is crossed\n\n")
@@ -220,17 +257,13 @@ func orNone(text, fallback string) string {
 	return text
 }
 
-// Note is what a Claude Code session started in dir should be told. Empty means say nothing:
-// dir is outside every root, or nothing has been synced yet.
+// Note is what a session started in a project folder should be told (see FolderUnder for which
+// folder a working directory is in).
 //
 // In a folder of a project that holds a slot it is the working state with how to use it; in any
 // other project folder it is one short note naming the slots. It runs in every session, headless
 // ones included, so its wording is conditional on a person being present.
-func (s *State) Note(dir string, roots []string, now time.Time) string {
-	folder, ok := FolderUnder(dir, roots)
-	if !ok {
-		return ""
-	}
+func (s *State) Note(folder string, now time.Time) string {
 	note := s.note(folder, now.Local().Format(time.DateOnly))
 	if s.LastCheckIn == nil || s.LastCheckIn.Day != now.Local().Format("2006-01-02") {
 		note += "\nNo check-in is recorded for today. If a person is present, offer /shipline-today once; it takes two minutes."
@@ -283,6 +316,22 @@ func (s *State) note(folder, today string) string {
 	lines = append(lines, "If a person is present in this session, tell them this in one line before starting, once; do not block and do not repeat it. In an unattended or scripted run, ignore this note.")
 	lines = append(lines, "If they would rather not see it here for a while, they can run `shipline snooze note 1d` or `1w` in this folder.")
 	return strings.Join(lines, "\n")
+}
+
+// HandoffDue says whether a session that ends in a project folder has a handoff still to write:
+// the folder's project holds a slot, and its last handoff does not carry today's date (a handoff
+// opens with the day it was written, as /shipline-handoff writes it). title is the project's.
+func (s *State) HandoffDue(folder, today string) (title string, due bool) {
+	project := s.ProjectFor(folder)
+	if project == nil || project.Status != "active" {
+		return "", false
+	}
+	ship := s.shipFor(project.Slug)
+	if ship == nil {
+		return "", false
+	}
+	written := ship.LastHandoff != nil && strings.Contains(*ship.LastHandoff, today)
+	return ship.Title, !written
 }
 
 // Reminder is the daily reminder in one line, as the notification shows it: the first project in

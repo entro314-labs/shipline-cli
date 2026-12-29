@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/entro314-labs/shipline-cli/internal/scan"
 )
 
 // MaxSessions is how many Codex session files a job names. Codex keeps one file per session,
@@ -22,7 +24,8 @@ const maxItems = 20
 // CodexSessions finds, under Codex's sessions folder, the session files of work done in the
 // given project folders or below them, and returns them by folder, newest first. Codex files
 // sessions by day, so the folder a session ran in is read from the file itself: `cwd` in its
-// first record. A session belongs to the folder with the longest matching path. Compressed
+// first record, and a linked git worktree counts as the repository it was made from while it is
+// still on disk. A session belongs to the folder with the longest matching path. Compressed
 // files (.jsonl.zst) cannot be read without a library and are only counted. A missing root is
 // no sessions.
 func CodexSessions(root string, folders []string) (map[string][]string, int, error) {
@@ -47,6 +50,10 @@ func CodexSessions(root string, folders []string) (map[string][]string, int, err
 			return nil
 		}
 		cwd := sessionCwd(path)
+		// A session Codex ran in a linked worktree is work on the repository it was made from.
+		if main := scan.MainWorktree(cwd); main != "" {
+			cwd = main
+		}
 		owner := ""
 		for _, folder := range folders {
 			if (cwd == folder || strings.HasPrefix(cwd, folder+string(filepath.Separator))) && len(folder) > len(owner) {

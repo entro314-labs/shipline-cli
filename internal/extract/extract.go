@@ -1,6 +1,6 @@
-// Package extract prepares the search for open work in a project: which Claude Code transcript
-// folders and Codex session files belong to it, what the headless session is asked, and what it
-// may do. The reading itself is done by an agent on this machine, Claude Code or Codex,
+// Package extract prepares the search for open work in a project: which session transcripts of
+// Claude Code, Codex, Antigravity and Gemini CLI belong to it (whichever agent does the reading),
+// what the headless session is asked, and what it may do. The reading itself is done by an agent on this machine, Claude Code or Codex,
 // following the shipline-extract skill; only the items it finds are sent to Shipline.
 //
 // The session reads text nobody vetted (docs, transcripts) with nobody watching, so it is shut
@@ -32,10 +32,19 @@ type Job struct {
 	Transcripts []string
 	// Sessions are the Codex session files of work in them, absolute, newest first.
 	Sessions []string
+	// Antigravity are the transcripts of Antigravity conversations in them, absolute, newest first.
+	Antigravity []string
+	// Gemini are the Gemini CLI session files of work in them, absolute, newest first.
+	Gemini []string
 	// Cutoff is when this project was last looked through; zero means a full pass.
 	Cutoff time.Time
 	// ChangedFiles lists repository-relative files changed since the last scan, keyed by folder.
 	ChangedFiles map[string][]string
+	// Elsewhere is when another of the owner's computers last looked through this project's
+	// folders, when this one never did; zero otherwise. ChangedFiles is then what changed since
+	// the commits that computer read up to, and Unchanged the folders that have not moved since.
+	Elsewhere time.Time
+	Unchanged []string
 }
 
 // Encode is the name Claude Code gives the transcript folder of a working directory: the path
@@ -171,6 +180,20 @@ func places(b *strings.Builder, job Job) {
 			}
 		}
 	}
+	if job.Cutoff.IsZero() && !job.Elsewhere.IsZero() {
+		fmt.Fprintf(b, "Another computer of the owner's looked through this project's files on %s, and what it found is in what the project already knows. Do not read those files again: read only the files changed since then, listed below. The session transcripts on this computer were not read there, so read those as on a first pass.\n", job.Elsewhere.UTC().Format("2006-01-02"))
+		for _, folder := range job.Unchanged {
+			fmt.Fprintf(b, "Nothing changed in %s since then.\n", folder)
+		}
+		for _, folder := range job.Folders {
+			if changed := job.ChangedFiles[folder]; len(changed) > 0 {
+				fmt.Fprintf(b, "Files changed in %s since then:\n", folder)
+				for _, file := range changed {
+					fmt.Fprintf(b, "- %s\n", file)
+				}
+			}
+		}
+	}
 	if len(job.Transcripts) == 0 {
 		b.WriteString("There are no Claude Code transcripts of work in them.\n")
 	} else {
@@ -179,12 +202,24 @@ func places(b *strings.Builder, job Job) {
 			fmt.Fprintf(b, "- %s\n", dir)
 		}
 	}
-	if len(job.Sessions) > 0 {
-		b.WriteString("Codex session files of work in them, newest first:\n")
-		for _, file := range job.Sessions {
+	list := func(title string, files []string) {
+		if len(files) == 0 {
+			return
+		}
+		fmt.Fprintln(b, title)
+		for _, file := range files {
 			fmt.Fprintf(b, "- %s\n", file)
 		}
 	}
+	list("Codex session files of work in them, newest first:", job.Sessions)
+	list("Antigravity conversation transcripts of work in them, newest first:", job.Antigravity)
+	list("Gemini CLI session files of work in them, newest first:", job.Gemini)
+}
+
+// Files are the session files of the job that are named one by one (every agent's but Claude
+// Code's, whose transcripts are named by folder).
+func (job Job) Files() []string {
+	return slices.Concat(job.Sessions, job.Antigravity, job.Gemini)
 }
 
 // Prompt is what the headless session is asked to do: the skill's instructions, then the job.
@@ -226,8 +261,8 @@ func Args(job Job, skill string, dryRun bool) []string {
 	}
 	extra := append(append([]string{}, job.Folders[1:]...), job.Transcripts...)
 	// Codex keeps the sessions of every project of a day in one folder; the session may read
-	// only the days that hold a file of this project.
-	for _, file := range job.Sessions {
+	// only the folders that hold a file of this project. The same goes for the other agents.
+	for _, file := range job.Files() {
 		if day := filepath.Dir(file); !slices.Contains(extra, day) {
 			extra = append(extra, day)
 		}
@@ -320,10 +355,29 @@ func (e *LogEntry) UnmarshalJSON(data []byte) error {
 // not read again and subsequent passes can focus on what changed since the cutoff.
 type Log map[string]LogEntry
 
-func logPath(cacheDir string) string { return filepath.Join(cacheDir, "shipline", "extract.json") }
+func logPath(cacheDir string) string { return filepath.Join(cacheDir, "extract.json") }
+
+// moveMisplacedLog moves a log that releases up to 0.6.0 wrote one folder too deep
+// (shipline/shipline/extract.json) to where it belongs, once. Without it the first pass after an
+// upgrade would read every project in full again.
+func moveMisplacedLog(cacheDir string) error {
+	path, old := logPath(cacheDir), filepath.Join(cacheDir, "shipline", "extract.json")
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	if err := os.Rename(old, path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	// Gone when the log was all it held.
+	_ = os.Remove(filepath.Dir(old))
+	return nil
+}
 
 // LoadLog reads the log. A missing file is an empty log.
 func LoadLog(cacheDir string) (Log, error) {
+	if err := moveMisplacedLog(cacheDir); err != nil {
+		return nil, fmt.Errorf("move the extraction log: %w", err)
+	}
 	data, err := os.ReadFile(logPath(cacheDir))
 	if errors.Is(err, os.ErrNotExist) {
 		return Log{}, nil
